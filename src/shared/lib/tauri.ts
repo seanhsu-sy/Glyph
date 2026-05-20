@@ -153,3 +153,20 @@ export async function saveChapterLayout(
 ): Promise<void> {
   await invoke<void>("save_chapter_layout", { bookPath, layout });
 }
+
+export async function getOutlineOrder(
+  bookPath: string,
+  outlinePaths: string[],
+): Promise<string[]> {
+  return await invoke<string[]>("get_outline_order", {
+    bookPath,
+    outlinePaths,
+  });
+}
+
+export async function saveOutlineOrder(
+  bookPath: string,
+  paths: string[],
+): Promise<void> {
+  await invoke<void>("save_outline_order", { bookPath, paths });
+}

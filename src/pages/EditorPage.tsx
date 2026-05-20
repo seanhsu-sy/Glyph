@@ -55,7 +55,11 @@ import {
 } from "../shared/lib/welcomeContent";
 import { ChapterLibraryPanel } from "../features/library/components/ChapterLibraryPanel";
 import type { ChapterLibraryPanelHandle } from "../features/library/components/ChapterLibraryPanel";
+import { OutlineDocList } from "../features/library/components/OutlineDocList";
+import type { OutlineDocListHandle } from "../features/library/components/OutlineDocList";
 import { resolveWritingTarget } from "../shared/lib/writingTarget";
+import { isPathInBook } from "../shared/lib/bookPath";
+import { useStableAnchors } from "../shared/lib/stableAnchors";
 import {
   getPendingInitialUntitledKey,
   isVirtualUntitledPath,
@@ -201,11 +205,6 @@ export function EditorPage({
   const renameForeshadowDoc = useForeshadowingStore((s) => s.renameDocPath);
   const reconcileForeshadowDoc = useForeshadowingStore((s) => s.reconcileDoc);
 
-  const activeTab = useMemo(
-    () => tabs.find((tab) => tab.id === activeTabId) ?? null,
-    [tabs, activeTabId],
-  );
-
   const [associations, setAssociations] = useState<AssociationRecord[]>(() =>
     loadAssociations(),
   );
@@ -226,11 +225,6 @@ export function EditorPage({
 
   const [globalAssocOverlayOpen, setGlobalAssocOverlayOpen] = useState(false);
 
-  const associationAnchors = useMemo(
-    () => anchorsForDocument(associations, book.id, filePath),
-    [associations, book.id, filePath],
-  );
-
   const visibleStickies = useMemo(
     () => stickiesVisible(associations, book.id),
     [associations, book.id],
@@ -238,6 +232,7 @@ export function EditorPage({
 
   const syncingFromTabRef = useRef(false);
   const chapterLibraryRef = useRef<ChapterLibraryPanelHandle | null>(null);
+  const outlineDocListRef = useRef<OutlineDocListHandle | null>(null);
   const [chapterLayoutVersion, setChapterLayoutVersion] = useState(0);
 
   const [docs, setDocs] = useState<DocumentItem[]>([]);
@@ -306,6 +301,7 @@ export function EditorPage({
 
   const { displayWords, displayDurationMs } = useWritingTracker({
     bookId: book.id,
+    bookFolderPath: book.folderPath,
     filePath,
     wordCount: liveWordCount,
     referenceFilePath: refFilePath,
@@ -406,15 +402,26 @@ export function EditorPage({
     [docs],
   );
 
+
+  const sidebarLivePath =
+    filePath && isPathInBook(filePath, book.folderPath) ? filePath : null;
+
   const outlineDocs = useMemo(
     () => docs.filter((doc) => doc.kind === "outline"),
     [docs],
   );
 
-  const foreshadowAnchors = useMemo(
+  const foreshadowAnchorsRaw = useMemo(
     () => anchorsForDocumentPath(content, foreshadowRecords, filePath),
     [content, foreshadowRecords, filePath],
   );
+  const foreshadowAnchors = useStableAnchors(foreshadowAnchorsRaw);
+
+  const associationAnchorsRaw = useMemo(
+    () => anchorsForDocument(associations, book.id, filePath),
+    [associations, book.id, filePath],
+  );
+  const associationAnchors = useStableAnchors(associationAnchorsRaw);
 
   /** 仅随「文档增删/路径」变化，不随每键字数更新而变，避免搜索侧栏对全库重复读盘 */
   const docsIdentityForSearch = useMemo(
@@ -545,6 +552,25 @@ export function EditorPage({
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [onExitToLibrary]);
+
+
+  const prevBookIdRef = useRef(book.id);
+  useEffect(() => {
+    if (prevBookIdRef.current === book.id) return;
+    prevBookIdRef.current = book.id;
+    clearTabs();
+    clearReferencePane();
+    setFile({ filePath: null, fileName: "Untitled.md", content: "" });
+    setDirty(false);
+    setSaveStatus("idle");
+  }, [
+    book.id,
+    clearTabs,
+    clearReferencePane,
+    setFile,
+    setDirty,
+    setSaveStatus,
+  ]);
 
   useEffect(() => {
     setBookFolderPath(book.folderPath);
@@ -689,13 +715,14 @@ export function EditorPage({
 
   useEffect(() => {
     if (!filePath || isVirtualUntitledPath(filePath)) return;
+    if (!isPathInBook(filePath, book.folderPath)) return;
 
     setDocs((prev) =>
       prev.map((doc) =>
         doc.path === filePath ? { ...doc, wordCount: liveWordCount } : doc,
       ),
     );
-  }, [filePath, liveWordCount]);
+  }, [filePath, liveWordCount, book.folderPath]);
 
   useEffect(() => {
     let cancelled = false;
@@ -767,7 +794,11 @@ export function EditorPage({
   useEffect(() => {
     syncingFromTabRef.current = true;
 
-    if (!activeTab) {
+    const tab =
+      useTabStore.getState().tabs.find((item) => item.id === activeTabId) ??
+      null;
+
+    if (!tab) {
       setFile({
         filePath: null,
         fileName: "Untitled.md",
@@ -781,17 +812,19 @@ export function EditorPage({
       return;
     }
 
-    setFile({
-      filePath: activeTab.filePath,
-      fileName: activeTab.fileName,
-      content: activeTab.content,
-    });
-    setDirty(activeTab.isDirty);
+    setFile(
+      {
+        filePath: tab.filePath,
+        fileName: tab.fileName,
+        content: tab.content,
+      },
+      { isDirty: tab.isDirty },
+    );
 
     window.setTimeout(() => {
       syncingFromTabRef.current = false;
     }, 0);
-  }, [activeTabId, activeTab, setFile, setDirty, setSaveStatus]);
+  }, [activeTabId, setFile, setDirty, setSaveStatus]);
 
   useEffect(() => {
     if (!activeTabId) return;
@@ -1082,7 +1115,11 @@ export function EditorPage({
       }
 
       const renamed = await renameDocument(doc.path, trimmed);
-      chapterLibraryRef.current?.migrateChapterPath(doc.path, renamed.path);
+      if (doc.kind === "chapter") {
+        chapterLibraryRef.current?.migrateChapterPath(doc.path, renamed.path);
+      } else if (doc.kind === "outline") {
+        outlineDocListRef.current?.migrateOutlinePath(doc.path, renamed.path);
+      }
       await loadDocs();
 
       void renameForeshadowDoc(doc.path, renamed.path, renamed.name);
@@ -1241,135 +1278,6 @@ export function EditorPage({
     );
   };
 
-  const renderDocList = (items: DocumentItem[]) => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-      {items.map((doc) => {
-        const active = filePath === doc.path;
-        const deleting = deletingDocPath === doc.path;
-        const confirming = confirmingDocPath === doc.path;
-        const renaming = renamingDocPath === doc.path;
-        const words = active ? liveWordCount : doc.wordCount;
-
-        return (
-          <div
-            key={doc.path}
-            style={{
-              display: "flex",
-              gap: 5,
-            }}
-          >
-            {renaming ? (
-              <input
-                autoFocus
-                value={renameTitle}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => setRenameTitle(e.target.value)}
-                onFocus={(e) => e.target.select()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void handleSubmitRename(doc);
-                  }
-
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setRenamingDocPath(null);
-                    setRenameTitle("");
-                  }
-                }}
-                onBlur={() => {
-                  void handleSubmitRename(doc);
-                }}
-                style={{
-                  flex: 1,
-                  padding: "5px 7px",
-                  borderRadius: 8,
-                  border: "1px solid var(--accent)",
-                  outline: "none",
-                  fontSize: 11,
-                  background: "rgba(59,130,246,0.12)",
-                  color: "var(--text)",
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  void handleOpenDoc(doc);
-                }}
-                style={{
-                  flex: 1,
-                  textAlign: "left",
-                  padding: "5px 7px",
-                  borderRadius: 8,
-                  border: "1px solid var(--btn-border)",
-                  background: active
-                    ? "rgba(59,130,246,0.12)"
-                    : "var(--btn-bg)",
-                  color: "var(--text)",
-                  cursor: "pointer",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <span
-                  style={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    fontSize: 11,
-                  }}
-                >
-                  {doc.name}
-                  {active && isDirty ? " *" : ""}
-                </span>
-
-                <span
-                  style={{
-                    flexShrink: 0,
-                    fontSize: 10,
-                    color: "var(--text-sub)",
-                    fontVariantNumeric: "tabular-nums",
-                  }}
-                >
-                  {words}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (confirming) {
-                  void handleDeleteDoc(doc);
-                  return;
-                }
-                setConfirmingDocPath(doc.path);
-              }}
-              disabled={deleting}
-              style={{
-                width: 56,
-                borderRadius: 8,
-                border: "1px solid var(--btn-border)",
-                background: confirming ? "#fff4e5" : "var(--btn-bg)",
-                color: "var(--text)",
-                cursor: "pointer",
-                fontSize: 11,
-                padding: "0 6px",
-              }}
-            >
-              {deleting ? "..." : confirming ? "确认" : "删除"}
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
-
   return (
     <div
       style={{
@@ -1523,7 +1431,28 @@ export function EditorPage({
                   >
                     大纲
                   </div>
-                  {renderDocList(outlineDocs)}
+                  <OutlineDocList
+                    panelRef={outlineDocListRef}
+                    bookFolderPath={book.folderPath}
+                    outlineDocs={outlineDocs}
+                    layoutVersion={chapterLayoutVersion}
+                    activePath={sidebarLivePath}
+                    activeDirty={isDirty}
+                    liveWordCount={liveWordCount}
+                    deletingDocPath={deletingDocPath}
+                    confirmingDocPath={confirmingDocPath}
+                    renamingDocPath={renamingDocPath}
+                    renameTitle={renameTitle}
+                    onRenameTitleChange={setRenameTitle}
+                    onOpenDoc={(doc) => void handleOpenDoc(doc)}
+                    onDeleteDoc={(doc) => void handleDeleteDoc(doc)}
+                    onSubmitRename={(doc) => void handleSubmitRename(doc)}
+                    onCancelRename={() => {
+                      setRenamingDocPath(null);
+                      setRenameTitle("");
+                    }}
+                    onConfirmDelete={setConfirmingDocPath}
+                  />
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1540,7 +1469,7 @@ export function EditorPage({
                     bookFolderPath={book.folderPath}
                     chapterDocs={chapterDocs}
                     layoutVersion={chapterLayoutVersion}
-                    activePath={filePath}
+                    activePath={sidebarLivePath}
                     activeDirty={isDirty}
                     liveWordCount={liveWordCount}
                     deletingDocPath={deletingDocPath}

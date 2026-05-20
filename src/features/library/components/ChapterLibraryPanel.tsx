@@ -31,6 +31,7 @@ import {
   saveChapterLayout,
   type DocumentItem,
 } from "../../../shared/lib/tauri";
+import { isPathInBook } from "../../../shared/lib/bookPath";
 
 type DragPayload =
   | { kind: "chapter"; path: string }
@@ -429,9 +430,12 @@ export function ChapterLibraryPanel({
   }, []);
 
   const chapterWordCount = useCallback(
-    (doc: DocumentItem) =>
-      activePath === doc.path ? liveWordCount : doc.wordCount,
-    [activePath, liveWordCount],
+    (doc: DocumentItem) => {
+      const useLive =
+        activePath === doc.path && isPathInBook(activePath, bookFolderPath);
+      return useLive ? liveWordCount : doc.wordCount;
+    },
+    [activePath, bookFolderPath, liveWordCount],
   );
 
   const renderChapterRow = (doc: DocumentItem, indent = 0) => {

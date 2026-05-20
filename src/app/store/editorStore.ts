@@ -41,11 +41,14 @@ type EditorStore = {
   /** 当前写作页所属书籍根目录（仅编辑器内有效），用于内存 Untitled 无对话框保存 */
   bookFolderPath: string | null;
 
-  setFile: (payload: {
-    filePath: string | null;
-    fileName: string;
-    content: string;
-  }) => void;
+  setFile: (
+    payload: {
+      filePath: string | null;
+      fileName: string;
+      content: string;
+    },
+    options?: { isDirty?: boolean },
+  ) => void;
   setContent: (content: string) => void;
   setDirty: (dirty: boolean) => void;
   setWordCount: (count: number) => void;
@@ -90,26 +93,23 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
 
   bookFolderPath: null,
 
-  setFile: ({
-    filePath,
-    fileName,
-    content,
-  }: {
-    filePath: string | null;
-    fileName: string;
-    content: string;
-  }) =>
+  setFile: (
+    { filePath, fileName, content },
+    options?: { isDirty?: boolean },
+  ) => {
+    const isDirty = options?.isDirty ?? false;
     set({
       filePath,
       fileName,
       content,
-      isDirty: false,
+      isDirty,
       wordCount: countWords(content),
-      saveStatus: "saved",
+      saveStatus: isDirty ? "unsaved" : "saved",
       history: [content],
       historyIndex: 0,
       activeBlockIndex: null,
-    }),
+    });
+  },
 
   setContent: (content: string) =>
     set((state) => {

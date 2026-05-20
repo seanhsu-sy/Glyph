@@ -4,9 +4,11 @@ import {
   getWritingSummaryByDate,
 } from "../../../shared/lib/stats";
 import { useWritingStatsStore } from "../../../app/store/writingStatsStore";
+import { isPathInBook } from "../../../shared/lib/bookPath";
 
 type Params = {
   bookId: string;
+  bookFolderPath: string;
   filePath: string | null;
   wordCount: number;
   /** 参照分屏打开的文档（可选） */
@@ -89,6 +91,7 @@ function touchSession(
 
 export function useWritingTracker({
   bookId,
+  bookFolderPath,
   filePath,
   wordCount,
   referenceFilePath = null,
@@ -194,10 +197,13 @@ export function useWritingTracker({
   useEffect(() => {
     const now = Date.now();
 
-    if (filePath) {
+    if (filePath && isPathInBook(filePath, bookFolderPath)) {
       touchSession(sessionsRef, filePath, wordCount, now, flushSession);
     }
-    if (referenceFilePath) {
+    if (
+      referenceFilePath &&
+      isPathInBook(referenceFilePath, bookFolderPath)
+    ) {
       touchSession(
         sessionsRef,
         referenceFilePath,
@@ -207,6 +213,7 @@ export function useWritingTracker({
       );
     }
   }, [
+    bookFolderPath,
     filePath,
     wordCount,
     referenceFilePath,
@@ -222,14 +229,17 @@ export function useWritingTracker({
       let words = 0;
       let durationMs = 0;
 
-      if (filePath) {
+      if (filePath && isPathInBook(filePath, bookFolderPath)) {
         const s = sessionsRef.current[filePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
           durationMs = Math.max(durationMs, Date.now() - s.startTime);
         }
       }
-      if (referenceFilePath) {
+      if (
+        referenceFilePath &&
+        isPathInBook(referenceFilePath, bookFolderPath)
+      ) {
         const s = sessionsRef.current[referenceFilePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
@@ -242,7 +252,7 @@ export function useWritingTracker({
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [filePath, referenceFilePath]);
+  }, [bookFolderPath, filePath, referenceFilePath]);
 
   useEffect(() => {
     return () => {
