@@ -26,8 +26,6 @@ export function extractTags(text: string): TagItem[] {
 export function useEditorActions() {
   const setContent = useEditorStore((s) => s.setContent);
   const setTags = useEditorStore((s) => s.setTags);
-  const undo = useEditorStore((s) => s.undo);
-  const redo = useEditorStore((s) => s.redo);
 
   const updateContent = useCallback(
     (value: string) => {
@@ -39,7 +37,5 @@ export function useEditorActions() {
 
   return {
     updateContent,
-    undo,
-    redo,
   };
 }

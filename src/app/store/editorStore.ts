@@ -28,8 +28,6 @@ type EditorStore = {
   saveStatus: SaveStatus;
   fontFamily: string;
   fontSize: number;
-  history: string[];
-  historyIndex: number;
 
   toolRailOpen: boolean;
   sidePanelOpen: boolean;
@@ -59,9 +57,6 @@ type EditorStore = {
   setActiveBlockIndex: (index: number | null) => void;
   setBookFolderPath: (path: string | null) => void;
 
-  undo: () => void;
-  redo: () => void;
-
   openToolRail: () => void;
   closeToolRail: () => void;
   toggleToolRail: () => void;
@@ -71,8 +66,8 @@ type EditorStore = {
   toggleSidePanel: (mode: Exclude<SidePanelMode, null>) => void;
 };
 
-/** 当前文档编辑区状态 */
-const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
+/** 当前文档编辑区状态（撤销/重做由 CodeMirror 负责） */
+const createEditorStoreSlice: StateCreator<EditorStore> = (set) => ({
   filePath: null,
   fileName: "Untitled.md",
   content: "",
@@ -81,8 +76,6 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
   saveStatus: "idle",
   fontFamily: '"Noto Sans SC", system-ui, sans-serif',
   fontSize: 18,
-  history: [""],
-  historyIndex: 0,
 
   toolRailOpen: false,
   sidePanelOpen: false,
@@ -105,15 +98,12 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
       isDirty,
       wordCount: countWords(content),
       saveStatus: isDirty ? "unsaved" : "saved",
-      history: [content],
-      historyIndex: 0,
       activeBlockIndex: null,
     });
   },
 
   setContent: (content: string) =>
     set((state) => {
-      // 内容完全没变时，不要重新标脏
       if (content === state.content) {
         return {
           content,
@@ -121,29 +111,11 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
         };
       }
 
-      const current = state.history[state.historyIndex] ?? state.content;
-      const nextWordCount = countWords(content);
-
-      // 如果和当前历史节点相同，就只同步内容和字数，不追加历史
-      if (content === current) {
-        return {
-          content,
-          isDirty: true,
-          wordCount: nextWordCount,
-          saveStatus: "unsaved" as SaveStatus,
-        };
-      }
-
-      const baseHistory = state.history.slice(0, state.historyIndex + 1);
-      const nextHistory = [...baseHistory, content];
-
       return {
         content,
         isDirty: true,
-        wordCount: nextWordCount,
+        wordCount: countWords(content),
         saveStatus: "unsaved" as SaveStatus,
-        history: nextHistory,
-        historyIndex: nextHistory.length - 1,
       };
     }),
 
@@ -162,38 +134,6 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set, get) => ({
     set({ activeBlockIndex: index }),
 
   setBookFolderPath: (path: string | null) => set({ bookFolderPath: path }),
-
-  undo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex <= 0) return;
-
-    const nextIndex = historyIndex - 1;
-    const nextContent = history[nextIndex] ?? "";
-
-    set({
-      historyIndex: nextIndex,
-      content: nextContent,
-      isDirty: true,
-      wordCount: countWords(nextContent),
-      saveStatus: "unsaved",
-    });
-  },
-
-  redo: () => {
-    const { history, historyIndex } = get();
-    if (historyIndex >= history.length - 1) return;
-
-    const nextIndex = historyIndex + 1;
-    const nextContent = history[nextIndex] ?? "";
-
-    set({
-      historyIndex: nextIndex,
-      content: nextContent,
-      isDirty: true,
-      wordCount: countWords(nextContent),
-      saveStatus: "unsaved",
-    });
-  },
 
   openToolRail: () => set({ toolRailOpen: true }),
   closeToolRail: () => set({ toolRailOpen: false }),

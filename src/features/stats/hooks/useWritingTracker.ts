@@ -4,11 +4,10 @@ import {
   getWritingSummaryByDate,
 } from "../../../shared/lib/stats";
 import { useWritingStatsStore } from "../../../app/store/writingStatsStore";
-import { isPathInBook } from "../../../shared/lib/bookPath";
+import { resolveBookIdForDocPath } from "../../../shared/lib/bookPath";
 
 type Params = {
   bookId: string;
-  bookFolderPath: string;
   filePath: string | null;
   wordCount: number;
   /** 参照分屏打开的文档（可选） */
@@ -91,7 +90,6 @@ function touchSession(
 
 export function useWritingTracker({
   bookId,
-  bookFolderPath,
   filePath,
   wordCount,
   referenceFilePath = null,
@@ -146,10 +144,12 @@ export function useWritingTracker({
       return;
     }
 
+    const targetBookId = resolveBookIdForDocPath(docPath, bookId);
+
     try {
       await withTimeout(
         appendWritingLog({
-          bookId,
+          bookId: targetBookId,
           docPath,
           date: todayStr(),
           startTime: session.startTime,
@@ -197,13 +197,10 @@ export function useWritingTracker({
   useEffect(() => {
     const now = Date.now();
 
-    if (filePath && isPathInBook(filePath, bookFolderPath)) {
+    if (filePath) {
       touchSession(sessionsRef, filePath, wordCount, now, flushSession);
     }
-    if (
-      referenceFilePath &&
-      isPathInBook(referenceFilePath, bookFolderPath)
-    ) {
+    if (referenceFilePath) {
       touchSession(
         sessionsRef,
         referenceFilePath,
@@ -212,13 +209,7 @@ export function useWritingTracker({
         flushSession,
       );
     }
-  }, [
-    bookFolderPath,
-    filePath,
-    wordCount,
-    referenceFilePath,
-    referenceWordCount,
-  ]);
+  }, [filePath, wordCount, referenceFilePath, referenceWordCount]);
 
   useEffect(() => {
     if (!filePath && !referenceFilePath) {
@@ -229,17 +220,14 @@ export function useWritingTracker({
       let words = 0;
       let durationMs = 0;
 
-      if (filePath && isPathInBook(filePath, bookFolderPath)) {
+      if (filePath) {
         const s = sessionsRef.current[filePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
           durationMs = Math.max(durationMs, Date.now() - s.startTime);
         }
       }
-      if (
-        referenceFilePath &&
-        isPathInBook(referenceFilePath, bookFolderPath)
-      ) {
+      if (referenceFilePath) {
         const s = sessionsRef.current[referenceFilePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
@@ -252,7 +240,7 @@ export function useWritingTracker({
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [bookFolderPath, filePath, referenceFilePath]);
+  }, [filePath, referenceFilePath]);
 
   useEffect(() => {
     return () => {

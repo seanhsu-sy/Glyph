@@ -22,7 +22,9 @@ import {
   migrateChapterPathInLayout,
   moveChapterTo,
   moveVolumeInRoot,
+  normalizeVolumeLayout,
   renameVolume,
+  getVolumeAssignedChapterPaths,
   type ChapterLayout,
   type DropTarget,
 } from "../../../shared/lib/chapterLayout";
@@ -178,7 +180,7 @@ export function ChapterLibraryPanel({
     (updater: (prev: ChapterLayout) => ChapterLayout) => {
       const base =
         layoutRef.current ?? fallbackChapterLayout(chapterPaths);
-      persistLayout(updater(base));
+      persistLayout(normalizeVolumeLayout(updater(base)));
     },
     [persistLayout, chapterPaths],
   );
@@ -198,7 +200,9 @@ export function ChapterLibraryPanel({
   const loadLayout = useCallback(async () => {
     try {
       setLayoutLoading(true);
-      const next = await getChapterLayout(bookFolderPath, chapterPaths);
+      const next = normalizeVolumeLayout(
+        await getChapterLayout(bookFolderPath, chapterPaths),
+      );
       setLayout(next);
       layoutRef.current = next;
     } catch (err) {
@@ -584,6 +588,13 @@ export function ChapterLibraryPanel({
   );
   const hasAnyChapter = chapterDocs.length > 0;
   const hasVolumes = (displayLayout?.volumes.length ?? 0) > 0;
+  const volumeAssignedPaths = useMemo(
+    () =>
+      displayLayout
+        ? getVolumeAssignedChapterPaths(displayLayout)
+        : new Set<string>(),
+    [displayLayout],
+  );
 
   const contextMenuPortal =
     contextMenu &&
@@ -695,6 +706,7 @@ export function ChapterLibraryPanel({
 
         {displayLayout.rootOrder.map((entry, rootIndex) => {
           if (entry.type === "chapter") {
+            if (volumeAssignedPaths.has(entry.path)) return null;
             const doc = docByPath.get(entry.path);
             if (!doc) return null;
             const dropKey = `root-${rootIndex}`;

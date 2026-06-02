@@ -149,9 +149,11 @@ function formatMinutes(ms: number) {
 }
 
 const SIDE_PANEL_WIDTH_KEY = "glyph_editor_side_panel_width_px";
+const REFERENCE_SPLIT_WIDTH_KEY = "glyph_editor_reference_split_width_px";
 const MIN_EDITOR_SPLIT_W = 200;
 const MIN_SIDE_W = 200;
 const DEFAULT_SIDE_W = 320;
+const DEFAULT_REF_SPLIT_W = 400;
 const SPLIT_DIVIDER_W = 6;
 
 function fileNameFromDiskPath(path: string): string {
@@ -285,10 +287,28 @@ export function EditorPage({
     return DEFAULT_SIDE_W;
   });
 
+  const [referenceSplitWidthPx, setReferenceSplitWidthPx] = useState(() => {
+    const saved = localStorage.getItem(REFERENCE_SPLIT_WIDTH_KEY);
+    const n = saved ? Number(saved) : NaN;
+    if (Number.isFinite(n) && n >= MIN_EDITOR_SPLIT_W) return Math.round(n);
+    return DEFAULT_REF_SPLIT_W;
+  });
+
   const rowContainerRef = useRef<HTMLDivElement>(null);
+  const editorSplitRef = useRef<HTMLDivElement>(null);
   const draggingSplitRef = useRef(false);
+  const draggingRefSplitRef = useRef(false);
   const sidePanelDragRafRef = useRef<number | null>(null);
+  const refSplitDragRafRef = useRef<number | null>(null);
   const sidePanelPendingWRef = useRef<number | null>(null);
+  const refSplitPendingWRef = useRef<number | null>(null);
+  const pendingTabSyncRef = useRef<{
+    tabId: string;
+    content: string;
+    isDirty: boolean;
+    fileName: string;
+    filePath: string;
+  } | null>(null);
   const prevFilePathForMigrateRef = useRef<string | null>(null);
   const foreshadowJumpRef = useRef<{
     docPath: string;
@@ -301,7 +321,6 @@ export function EditorPage({
 
   const { displayWords, displayDurationMs } = useWritingTracker({
     bookId: book.id,
-    bookFolderPath: book.folderPath,
     filePath,
     wordCount: liveWordCount,
     referenceFilePath: refFilePath,
@@ -321,6 +340,13 @@ export function EditorPage({
     localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(sidePanelWidthPx));
   }, [sidePanelWidthPx]);
 
+  useEffect(() => {
+    localStorage.setItem(
+      REFERENCE_SPLIT_WIDTH_KEY,
+      String(referenceSplitWidthPx),
+    );
+  }, [referenceSplitWidthPx]);
+
   useLayoutEffect(() => {
     if (!showSidePanel || !rowContainerRef.current) return;
     const rect = rowContainerRef.current.getBoundingClientRect();
@@ -331,35 +357,74 @@ export function EditorPage({
     setSidePanelWidthPx((w) => Math.min(Math.max(MIN_SIDE_W, w), maxW));
   }, [showSidePanel]);
 
+  useLayoutEffect(() => {
+    if (!refFilePath || !editorSplitRef.current) return;
+    const rect = editorSplitRef.current.getBoundingClientRect();
+    const maxW = Math.max(
+      MIN_EDITOR_SPLIT_W,
+      rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W,
+    );
+    setReferenceSplitWidthPx((w) =>
+      Math.min(Math.max(MIN_EDITOR_SPLIT_W, w), maxW),
+    );
+  }, [refFilePath]);
+
   useEffect(() => {
     const flushSidePanelWidth = () => {
       const w = sidePanelPendingWRef.current;
       if (w !== null) setSidePanelWidthPx(w);
     };
+    const flushRefSplitWidth = () => {
+      const w = refSplitPendingWRef.current;
+      if (w !== null) setReferenceSplitWidthPx(w);
+    };
     const onMove = (e: PointerEvent) => {
-      if (!draggingSplitRef.current || !rowContainerRef.current) return;
-      const rect = rowContainerRef.current.getBoundingClientRect();
-      const maxW = Math.max(
-        MIN_SIDE_W,
-        rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W,
-      );
-      const raw = rect.right - e.clientX;
-      const clamped = Math.min(Math.max(MIN_SIDE_W, raw), maxW);
-      sidePanelPendingWRef.current = clamped;
-      if (sidePanelDragRafRef.current !== null) return;
-      sidePanelDragRafRef.current = requestAnimationFrame(() => {
-        sidePanelDragRafRef.current = null;
-        flushSidePanelWidth();
-      });
+      if (draggingSplitRef.current && rowContainerRef.current) {
+        const rect = rowContainerRef.current.getBoundingClientRect();
+        const maxW = Math.max(
+          MIN_SIDE_W,
+          rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W,
+        );
+        const raw = rect.right - e.clientX;
+        const clamped = Math.min(Math.max(MIN_SIDE_W, raw), maxW);
+        sidePanelPendingWRef.current = clamped;
+        if (sidePanelDragRafRef.current !== null) return;
+        sidePanelDragRafRef.current = requestAnimationFrame(() => {
+          sidePanelDragRafRef.current = null;
+          flushSidePanelWidth();
+        });
+      }
+      if (draggingRefSplitRef.current && editorSplitRef.current) {
+        const rect = editorSplitRef.current.getBoundingClientRect();
+        const maxW = Math.max(
+          MIN_EDITOR_SPLIT_W,
+          rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W,
+        );
+        const raw = rect.right - e.clientX;
+        const clamped = Math.min(Math.max(MIN_EDITOR_SPLIT_W, raw), maxW);
+        refSplitPendingWRef.current = clamped;
+        if (refSplitDragRafRef.current !== null) return;
+        refSplitDragRafRef.current = requestAnimationFrame(() => {
+          refSplitDragRafRef.current = null;
+          flushRefSplitWidth();
+        });
+      }
     };
     const onUp = () => {
       draggingSplitRef.current = false;
+      draggingRefSplitRef.current = false;
       if (sidePanelDragRafRef.current !== null) {
         cancelAnimationFrame(sidePanelDragRafRef.current);
         sidePanelDragRafRef.current = null;
       }
+      if (refSplitDragRafRef.current !== null) {
+        cancelAnimationFrame(refSplitDragRafRef.current);
+        refSplitDragRafRef.current = null;
+      }
       flushSidePanelWidth();
+      flushRefSplitWidth();
       sidePanelPendingWRef.current = null;
+      refSplitPendingWRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -558,19 +623,8 @@ export function EditorPage({
   useEffect(() => {
     if (prevBookIdRef.current === book.id) return;
     prevBookIdRef.current = book.id;
-    clearTabs();
     clearReferencePane();
-    setFile({ filePath: null, fileName: "Untitled.md", content: "" });
-    setDirty(false);
-    setSaveStatus("idle");
-  }, [
-    book.id,
-    clearTabs,
-    clearReferencePane,
-    setFile,
-    setDirty,
-    setSaveStatus,
-  ]);
+  }, [book.id, clearReferencePane]);
 
   useEffect(() => {
     setBookFolderPath(book.folderPath);
@@ -831,13 +885,43 @@ export function EditorPage({
     if (!filePath) return;
     if (syncingFromTabRef.current) return;
 
-    updateTabContent(activeTabId, {
+    pendingTabSyncRef.current = {
+      tabId: activeTabId,
       content,
       isDirty,
       fileName,
       filePath,
-    });
+    };
+
+    const timer = window.setTimeout(() => {
+      const pending = pendingTabSyncRef.current;
+      if (!pending || pending.tabId !== activeTabId) return;
+      updateTabContent(pending.tabId, {
+        content: pending.content,
+        isDirty: pending.isDirty,
+        fileName: pending.fileName,
+        filePath: pending.filePath,
+      });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [activeTabId, filePath, fileName, content, isDirty, updateTabContent]);
+
+  useEffect(() => {
+    return () => {
+      const pending = pendingTabSyncRef.current;
+      if (pending && !syncingFromTabRef.current) {
+        updateTabContent(pending.tabId, {
+          content: pending.content,
+          isDirty: pending.isDirty,
+          fileName: pending.fileName,
+          filePath: pending.filePath,
+        });
+      }
+    };
+  }, [activeTabId, updateTabContent]);
 
   const handleOpenDoc = async (doc: DocumentItem) => {
     if (renamingDocPath) return;
@@ -1647,6 +1731,7 @@ export function EditorPage({
             >
               {refFilePath ? (
                 <div
+                  ref={editorSplitRef}
                   style={{
                     flex: 1,
                     minHeight: 0,
@@ -1673,16 +1758,29 @@ export function EditorPage({
                   </div>
                   <div
                     role="separator"
+                    aria-orientation="vertical"
+                    aria-valuenow={referenceSplitWidthPx}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      draggingRefSplitRef.current = true;
+                      (e.currentTarget as HTMLDivElement).setPointerCapture(
+                        e.pointerId,
+                      );
+                    }}
                     style={{
                       width: SPLIT_DIVIDER_W,
                       flexShrink: 0,
+                      cursor: "col-resize",
+                      touchAction: "none",
+                      userSelect: "none",
                       background: "var(--border)",
                     }}
                   />
                   <div
                     style={{
-                      flex: 1,
+                      width: referenceSplitWidthPx,
                       minWidth: MIN_EDITOR_SPLIT_W,
+                      flexShrink: 0,
                       minHeight: 0,
                       display: "flex",
                       flexDirection: "column",

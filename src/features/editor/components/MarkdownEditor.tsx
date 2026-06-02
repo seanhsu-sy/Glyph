@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorSelection, Facet, StateField } from "@codemirror/state";
+import { Compartment, EditorSelection, Facet, StateField } from "@codemirror/state";
 import {
   Decoration,
   DecorationSet,
   EditorView,
   keymap,
+  MatchDecorator,
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
@@ -115,41 +116,25 @@ function handleSmartEnter(view: EditorView) {
   return false;
 }
 
-const tagDecoration = Decoration.mark({
-  class: "cm-tag",
+const tagDecorator = new MatchDecorator({
+  regexp: /#[\w\u4e00-\u9fa5/]+/g,
+  decoration: Decoration.mark({ class: "cm-tag" }),
 });
 
-function buildTagDecorations(state: EditorView["state"]) {
-  const ranges: ReturnType<typeof tagDecoration.range>[] = [];
-  const regex = /#[\w\u4e00-\u9fa5/]+/g;
+const tagHighlightPlugin = ViewPlugin.fromClass(
+  class {
+    tags: DecorationSet;
 
-  for (let i = 1; i <= state.doc.lines; i += 1) {
-    const line = state.doc.line(i);
-    regex.lastIndex = 0;
-
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(line.text)) !== null) {
-      const start = line.from + match.index;
-      const end = start + match[0].length;
-      ranges.push(tagDecoration.range(start, end));
+    constructor(view: EditorView) {
+      this.tags = tagDecorator.createDeco(view);
     }
-  }
 
-  return Decoration.set(ranges, true);
-}
-
-const tagField = StateField.define<DecorationSet>({
-  create(state) {
-    return buildTagDecorations(state);
-  },
-  update(decorations, tr) {
-    if (tr.docChanged) {
-      return buildTagDecorations(tr.state);
+    update(update: ViewUpdate) {
+      this.tags = tagDecorator.updateDeco(update, this.tags);
     }
-    return decorations;
   },
-  provide: (field) => EditorView.decorations.from(field),
-});
+  { decorations: (v) => v.tags },
+);
 
 const associationFacet = Facet.define<AssocAnchor[], AssocAnchor[]>({
   combine: (values) => values[values.length - 1] ?? [],
@@ -205,7 +190,7 @@ const selectionCountPlugin = ViewPlugin.fromClass(
     }
 
     update(update: ViewUpdate) {
-      if (!update.selectionSet && !update.docChanged && !update.viewportChanged) {
+      if (!update.selectionSet && !update.viewportChanged) {
         return;
       }
       this.schedule();
@@ -250,11 +235,13 @@ const associationField = StateField.define<DecorationSet>({
   create(state) {
     return buildAssociationDecorations(state, state.facet(associationFacet));
   },
-  update(_decorations, tr) {
-    return buildAssociationDecorations(
-      tr.state,
-      tr.state.facet(associationFacet),
-    );
+  update(decorations, tr) {
+    const prev = tr.startState.facet(associationFacet);
+    const next = tr.state.facet(associationFacet);
+    if (!tr.docChanged && prev === next) {
+      return decorations;
+    }
+    return buildAssociationDecorations(tr.state, next);
   },
   provide: (field) => EditorView.decorations.from(field),
 });
@@ -287,11 +274,13 @@ const foreshadowField = StateField.define<DecorationSet>({
   create(state) {
     return buildForeshadowDecorations(state, state.facet(foreshadowFacet));
   },
-  update(_decorations, tr) {
-    return buildForeshadowDecorations(
-      tr.state,
-      tr.state.facet(foreshadowFacet),
-    );
+  update(decorations, tr) {
+    const prev = tr.startState.facet(foreshadowFacet);
+    const next = tr.state.facet(foreshadowFacet);
+    if (!tr.docChanged && prev === next) {
+      return decorations;
+    }
+    return buildForeshadowDecorations(tr.state, next);
   },
   provide: (field) => EditorView.decorations.from(field),
 });
@@ -309,20 +298,49 @@ export function MarkdownEditor({
   pane = "primary",
 }: MarkdownEditorProps) {
   const primaryContent = useEditorStore((s) => s.content);
+  const primaryFilePath = useEditorStore((s) => s.filePath);
   const refContent = useReferencePaneStore((s) => s.content);
+  const refFilePath = useReferencePaneStore((s) => s.filePath);
   const content = pane === "reference" ? refContent : primaryContent;
+  const activeFilePath = pane === "reference" ? refFilePath : primaryFilePath;
 
   const fontFamily = useEditorStore((s) => s.fontFamily);
   const fontSize = useEditorStore((s) => s.fontSize);
   const themeId = useThemeStore((s) => s.theme);
-  const typewriterEnabled = useTypewriterStore((s) => s.enabled);
 
   const { updateContent: updatePrimaryContent } = useEditorActions();
   const setRefContent = useReferencePaneStore((s) => s.setContent);
   const setRefTags = useReferencePaneStore((s) => s.setTags);
 
+  const viewRef = useRef<EditorView | null>(null);
+  const associationCompartmentRef = useRef(new Compartment());
+  const foreshadowCompartmentRef = useRef(new Compartment());
+
+  const [cmValue, setCmValue] = useState(content);
+  const lastSyncedPathRef = useRef(activeFilePath);
+  const skipStoreSyncRef = useRef(false);
+
+  useEffect(() => {
+    if (skipStoreSyncRef.current) {
+      skipStoreSyncRef.current = false;
+      return;
+    }
+    if (lastSyncedPathRef.current !== activeFilePath) {
+      lastSyncedPathRef.current = activeFilePath;
+      setCmValue(content);
+      return;
+    }
+    const view = viewRef.current;
+    if (view && view.state.doc.toString() === content) {
+      return;
+    }
+    setCmValue(content);
+  }, [activeFilePath, content]);
+
   const updateContent = useCallback(
     (value: string) => {
+      skipStoreSyncRef.current = true;
+      setCmValue(value);
       if (pane === "reference") {
         setRefContent(value);
         setRefTags(extractTags(value));
@@ -334,8 +352,6 @@ export function MarkdownEditor({
   );
 
   const cmTheme = themeId === "dark" ? "dark" : "light";
-
-  const viewRef = useRef<EditorView | null>(null);
 
   const editorTheme = useMemo(
     () => `
@@ -576,19 +592,33 @@ export function MarkdownEditor({
       markdown(),
       history(),
       EditorView.lineWrapping,
-      associationFacet.of(associationAnchors),
+      associationCompartmentRef.current.of(associationFacet.of([])),
       associationField,
-      foreshadowFacet.of(foreshadowAnchors),
+      foreshadowCompartmentRef.current.of(foreshadowFacet.of([])),
       foreshadowField,
       keymap.of([
         {
           key: "Enter",
           run: handleSmartEnter,
         },
+        {
+          key: "Mod-y",
+          run: (view) => {
+            redo(view);
+            return true;
+          },
+        },
+        {
+          key: "Mod-Shift-z",
+          run: (view) => {
+            redo(view);
+            return true;
+          },
+        },
         ...historyKeymap,
         ...defaultKeymap,
       ]),
-      tagField,
+      tagHighlightPlugin,
       selectionCountPlugin,
       EditorView.updateListener.of((update) => {
         if (pane === "reference") return;
@@ -601,8 +631,28 @@ export function MarkdownEditor({
         playTypewriterClick(0.22);
       }),
     ],
-    [associationAnchors, foreshadowAnchors, typewriterEnabled, pane],
+    [pane],
   );
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: associationCompartmentRef.current.reconfigure(
+        associationFacet.of(associationAnchors),
+      ),
+    });
+  }, [associationAnchors]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: foreshadowCompartmentRef.current.reconfigure(
+        foreshadowFacet.of(foreshadowAnchors),
+      ),
+    });
+  }, [foreshadowAnchors]);
 
   return (
     <div
@@ -616,7 +666,8 @@ export function MarkdownEditor({
       }}
     >
       <CodeMirror
-        value={content}
+        key={activeFilePath ?? `${pane}-empty`}
+        value={cmValue}
         height="100%"
         extensions={extensions}
         onCreateEditor={(view) => {

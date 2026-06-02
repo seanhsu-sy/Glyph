@@ -102,7 +102,7 @@ export function addVolumeAt(
   return next;
 }
 
-/** 在指定章节上方插入新卷（根列表章节：紧挨其前；卷内章节：新卷插在原卷之前并移入该章） */
+/** 在指定章节上方插入新卷（根列表章节：紧挨其前并移入该卷；卷内章节：新卷插在原卷之前并移入该章） */
 export function addVolumeAboveChapter(
   layout: ChapterLayout,
   chapterPath: string,
@@ -112,7 +112,18 @@ export function addVolumeAboveChapter(
     (e) => e.type === "chapter" && e.path === chapterPath,
   );
   if (rootIdx !== -1) {
-    return addVolumeAt(layout, title, rootIdx);
+    const id = newVolumeId();
+    const next = cloneLayout(layout);
+    next.volumes.push({ id, title });
+    next.volumeChapters[id] = [chapterPath];
+    next.rootOrder.splice(rootIdx, 0, { type: "volume", id });
+    const chapterRootIdx = next.rootOrder.findIndex(
+      (e) => e.type === "chapter" && e.path === chapterPath,
+    );
+    if (chapterRootIdx !== -1) {
+      next.rootOrder.splice(chapterRootIdx, 1);
+    }
+    return next;
   }
 
   for (const [volumeId, paths] of Object.entries(layout.volumeChapters)) {
@@ -226,25 +237,53 @@ export function moveChapterTo(
 }
 
 /**
- * 卷在 UI 上应展示的章节路径：优先 `volumeChapters`；
- * 若为空，则包含根列表中紧挨该卷之后、直到下一卷之前的章节
- * （常见于「添加卷」后章节仍在根列表的情况）。
+ * 卷在 UI 上应展示的章节路径（优先 `volumeChapters`）。
  */
 export function getVolumeDisplayPaths(
   layout: ChapterLayout,
   volumeId: string,
-  volumeRootIndex: number,
+  _volumeRootIndex: number,
 ): string[] {
-  const explicit = layout.volumeChapters[volumeId] ?? [];
-  if (explicit.length > 0) return explicit;
+  return layout.volumeChapters[volumeId] ?? [];
+}
 
-  const implicit: string[] = [];
-  for (let i = volumeRootIndex + 1; i < layout.rootOrder.length; i++) {
-    const entry = layout.rootOrder[i];
-    if (entry.type === "volume") break;
-    if (entry.type === "chapter") implicit.push(entry.path);
+/** 收集所有已在卷内展示的章节路径（用于根列表去重） */
+export function getVolumeAssignedChapterPaths(layout: ChapterLayout): Set<string> {
+  const set = new Set<string>();
+  for (const paths of Object.values(layout.volumeChapters)) {
+    for (const p of paths) set.add(p);
   }
-  return implicit;
+  return set;
+}
+
+/**
+ * 修复旧布局：卷后紧跟的根章节若未写入 volumeChapters，则移入该卷。
+ */
+export function normalizeVolumeLayout(layout: ChapterLayout): ChapterLayout {
+  const next = cloneLayout(layout);
+  for (let i = 0; i < next.rootOrder.length; i++) {
+    const entry = next.rootOrder[i];
+    if (entry.type !== "volume") continue;
+    const volumeId = entry.id;
+    if ((next.volumeChapters[volumeId] ?? []).length > 0) continue;
+
+    const toMove: string[] = [];
+    const removeIndices: number[] = [];
+    for (let j = i + 1; j < next.rootOrder.length; j++) {
+      const e = next.rootOrder[j];
+      if (e.type === "volume") break;
+      if (e.type === "chapter") {
+        toMove.push(e.path);
+        removeIndices.push(j);
+      }
+    }
+    if (toMove.length === 0) continue;
+    next.volumeChapters[volumeId] = toMove;
+    for (let k = removeIndices.length - 1; k >= 0; k--) {
+      next.rootOrder.splice(removeIndices[k], 1);
+    }
+  }
+  return next;
 }
 
 export function moveVolumeInRoot(
