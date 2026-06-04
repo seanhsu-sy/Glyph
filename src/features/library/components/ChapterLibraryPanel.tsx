@@ -33,7 +33,6 @@ import {
   saveChapterLayout,
   type DocumentItem,
 } from "../../../shared/lib/tauri";
-import { isPathInBook } from "../../../shared/lib/bookPath";
 
 type DragPayload =
   | { kind: "chapter"; path: string }
@@ -53,8 +52,11 @@ type Props = {
   bookFolderPath: string;
   chapterDocs: DocumentItem[];
   activePath: string | null;
+  /** 参照分屏中打开的章节（用于高亮） */
+  refActivePath?: string | null;
   activeDirty: boolean;
-  liveWordCount: number;
+  /** 当前书籍内正在编辑的文档路径 → 实时字数 */
+  liveWordCounts: Readonly<Record<string, number>>;
   deletingDocPath: string | null;
   confirmingDocPath: string | null;
   renamingDocPath: string | null;
@@ -116,8 +118,9 @@ export function ChapterLibraryPanel({
   bookFolderPath,
   chapterDocs,
   activePath,
+  refActivePath = null,
   activeDirty,
-  liveWordCount,
+  liveWordCounts,
   deletingDocPath,
   confirmingDocPath,
   renamingDocPath,
@@ -434,16 +437,12 @@ export function ChapterLibraryPanel({
   }, []);
 
   const chapterWordCount = useCallback(
-    (doc: DocumentItem) => {
-      const useLive =
-        activePath === doc.path && isPathInBook(activePath, bookFolderPath);
-      return useLive ? liveWordCount : doc.wordCount;
-    },
-    [activePath, bookFolderPath, liveWordCount],
+    (doc: DocumentItem) => liveWordCounts[doc.path] ?? doc.wordCount,
+    [liveWordCounts],
   );
 
   const renderChapterRow = (doc: DocumentItem, indent = 0) => {
-    const active = activePath === doc.path;
+    const active = activePath === doc.path || refActivePath === doc.path;
     const deleting = deletingDocPath === doc.path;
     const confirming = confirmingDocPath === doc.path;
     const renaming = renamingDocPath === doc.path;

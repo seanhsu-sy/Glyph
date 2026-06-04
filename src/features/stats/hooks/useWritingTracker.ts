@@ -4,7 +4,10 @@ import {
   getWritingSummaryByDate,
 } from "../../../shared/lib/stats";
 import { useWritingStatsStore } from "../../../app/store/writingStatsStore";
-import { resolveBookIdForDocPath } from "../../../shared/lib/bookPath";
+import {
+  bookIdFromDocPath,
+  resolveBookIdForDocPath,
+} from "../../../shared/lib/bookPath";
 
 type Params = {
   bookId: string;
@@ -43,6 +46,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       },
     );
   });
+}
+
+/** 底部「今日字数」只统计当前书籍范围内的文档 */
+function sessionInBookScope(docPath: string, scopeBookId: string): boolean {
+  return bookIdFromDocPath(docPath) === scopeBookId;
 }
 
 function todayStr() {
@@ -220,14 +228,17 @@ export function useWritingTracker({
       let words = 0;
       let durationMs = 0;
 
-      if (filePath) {
+      if (filePath && sessionInBookScope(filePath, bookId)) {
         const s = sessionsRef.current[filePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
           durationMs = Math.max(durationMs, Date.now() - s.startTime);
         }
       }
-      if (referenceFilePath) {
+      if (
+        referenceFilePath &&
+        sessionInBookScope(referenceFilePath, bookId)
+      ) {
         const s = sessionsRef.current[referenceFilePath];
         if (s) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
@@ -240,7 +251,7 @@ export function useWritingTracker({
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [filePath, referenceFilePath]);
+  }, [bookId, filePath, referenceFilePath]);
 
   useEffect(() => {
     return () => {

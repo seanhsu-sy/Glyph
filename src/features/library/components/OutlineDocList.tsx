@@ -14,7 +14,6 @@ import {
   reorderOutlinePaths,
 } from "../../../shared/lib/outlineOrder";
 import type { DocumentItem } from "../../../shared/lib/tauri";
-import { isPathInBook } from "../../../shared/lib/bookPath";
 import { getOutlineOrder, saveOutlineOrder } from "../../../shared/lib/tauri";
 
 export type OutlineDocListHandle = {
@@ -27,8 +26,9 @@ type Props = {
   bookFolderPath: string;
   outlineDocs: DocumentItem[];
   activePath: string | null;
+  refActivePath?: string | null;
   activeDirty: boolean;
-  liveWordCount: number;
+  liveWordCounts: Readonly<Record<string, number>>;
   deletingDocPath: string | null;
   confirmingDocPath: string | null;
   renamingDocPath: string | null;
@@ -99,8 +99,9 @@ export function OutlineDocList({
   bookFolderPath,
   outlineDocs,
   activePath,
+  refActivePath = null,
   activeDirty,
-  liveWordCount,
+  liveWordCounts,
   deletingDocPath,
   confirmingDocPath,
   renamingDocPath,
@@ -265,12 +266,8 @@ export function OutlineDocList({
   }, [pointerDragPath, applyOutlineDrop]);
 
   const outlineWordCount = useCallback(
-    (doc: DocumentItem) => {
-      const useLive =
-        activePath === doc.path && isPathInBook(activePath, bookFolderPath);
-      return useLive ? liveWordCount : doc.wordCount;
-    },
-    [activePath, bookFolderPath, liveWordCount],
+    (doc: DocumentItem) => liveWordCounts[doc.path] ?? doc.wordCount,
+    [liveWordCounts],
   );
 
   if (loading && outlineDocs.length === 0) {
@@ -286,7 +283,7 @@ export function OutlineDocList({
       {displayPaths.map((path, index) => {
         const doc = docByPath.get(path);
         if (!doc) return null;
-        const active = activePath === doc.path;
+        const active = activePath === doc.path || refActivePath === doc.path;
         const deleting = deletingDocPath === doc.path;
         const confirming = confirmingDocPath === doc.path;
         const renaming = renamingDocPath === doc.path;

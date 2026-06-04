@@ -60,6 +60,7 @@ import type { OutlineDocListHandle } from "../features/library/components/Outlin
 import { resolveWritingTarget } from "../shared/lib/writingTarget";
 import { isPathInBook } from "../shared/lib/bookPath";
 import { useStableAnchors } from "../shared/lib/stableAnchors";
+import { countWords } from "../shared/lib/wordCount";
 import {
   getPendingInitialUntitledKey,
   isVirtualUntitledPath,
@@ -471,6 +472,27 @@ export function EditorPage({
   const sidebarLivePath =
     filePath && isPathInBook(filePath, book.folderPath) ? filePath : null;
 
+  const refSidebarActivePath =
+    refFilePath && isPathInBook(refFilePath, book.folderPath)
+      ? refFilePath
+      : null;
+
+  const sidebarLiveWordCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (sidebarLivePath) {
+      map[sidebarLivePath] = liveWordCount;
+    }
+    if (refSidebarActivePath) {
+      map[refSidebarActivePath] = refWordCount;
+    }
+    return map;
+  }, [
+    sidebarLivePath,
+    liveWordCount,
+    refSidebarActivePath,
+    refWordCount,
+  ]);
+
   const outlineDocs = useMemo(
     () => docs.filter((doc) => doc.kind === "outline"),
     [docs],
@@ -500,7 +522,15 @@ export function EditorPage({
       setDocsError(null);
 
       const nextDocs = await listDocuments(book.folderPath);
-      setDocs(nextDocs);
+      const tabSnapshot = useTabStore.getState().tabs;
+      const merged = nextDocs.map((doc) => {
+        const tab = tabSnapshot.find((t) => t.filePath === doc.path);
+        if (tab && isPathInBook(tab.filePath, book.folderPath)) {
+          return { ...doc, wordCount: countWords(tab.content) };
+        }
+        return doc;
+      });
+      setDocs(merged);
       setChapterLayoutVersion((v) => v + 1);
     } catch (err) {
       console.error(err);
@@ -624,7 +654,26 @@ export function EditorPage({
     if (prevBookIdRef.current === book.id) return;
     prevBookIdRef.current = book.id;
     clearReferencePane();
-  }, [book.id, clearReferencePane]);
+    clearTabs();
+    syncingFromTabRef.current = true;
+    setFile({
+      filePath: null,
+      fileName: "Untitled.md",
+      content: "",
+    });
+    setDirty(false);
+    setSaveStatus("idle");
+    window.setTimeout(() => {
+      syncingFromTabRef.current = false;
+    }, 0);
+  }, [
+    book.id,
+    clearReferencePane,
+    clearTabs,
+    setFile,
+    setDirty,
+    setSaveStatus,
+  ]);
 
   useEffect(() => {
     setBookFolderPath(book.folderPath);
@@ -768,15 +817,34 @@ export function EditorPage({
   }, [book.id, clearReferencePane]);
 
   useEffect(() => {
-    if (!filePath || isVirtualUntitledPath(filePath)) return;
-    if (!isPathInBook(filePath, book.folderPath)) return;
+    setDocs((prev) => {
+      const updates = new Map<string, number>();
+      if (filePath && isPathInBook(filePath, book.folderPath)) {
+        updates.set(filePath, liveWordCount);
+      }
+      if (refFilePath && isPathInBook(refFilePath, book.folderPath)) {
+        updates.set(refFilePath, refWordCount);
+      }
+      if (updates.size === 0) return prev;
 
-    setDocs((prev) =>
-      prev.map((doc) =>
-        doc.path === filePath ? { ...doc, wordCount: liveWordCount } : doc,
-      ),
-    );
-  }, [filePath, liveWordCount, book.folderPath]);
+      let changed = false;
+      const next = prev.map((doc) => {
+        const wc = updates.get(doc.path);
+        if (wc !== undefined && doc.wordCount !== wc) {
+          changed = true;
+          return { ...doc, wordCount: wc };
+        }
+        return doc;
+      });
+      return changed ? next : prev;
+    });
+  }, [
+    filePath,
+    refFilePath,
+    liveWordCount,
+    refWordCount,
+    book.folderPath,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -912,16 +980,28 @@ export function EditorPage({
   useEffect(() => {
     return () => {
       const pending = pendingTabSyncRef.current;
-      if (pending && !syncingFromTabRef.current) {
-        updateTabContent(pending.tabId, {
-          content: pending.content,
-          isDirty: pending.isDirty,
-          fileName: pending.fileName,
-          filePath: pending.filePath,
-        });
+      if (!pending || syncingFromTabRef.current) return;
+
+      updateTabContent(pending.tabId, {
+        content: pending.content,
+        isDirty: pending.isDirty,
+        fileName: pending.fileName,
+        filePath: pending.filePath,
+      });
+
+      if (
+        pending.filePath &&
+        isPathInBook(pending.filePath, book.folderPath)
+      ) {
+        const wc = countWords(pending.content);
+        setDocs((prev) =>
+          prev.map((doc) =>
+            doc.path === pending.filePath ? { ...doc, wordCount: wc } : doc,
+          ),
+        );
       }
     };
-  }, [activeTabId, updateTabContent]);
+  }, [activeTabId, updateTabContent, book.folderPath]);
 
   const handleOpenDoc = async (doc: DocumentItem) => {
     if (renamingDocPath) return;
@@ -1521,8 +1601,9 @@ export function EditorPage({
                     outlineDocs={outlineDocs}
                     layoutVersion={chapterLayoutVersion}
                     activePath={sidebarLivePath}
+                    refActivePath={refSidebarActivePath}
                     activeDirty={isDirty}
-                    liveWordCount={liveWordCount}
+                    liveWordCounts={sidebarLiveWordCounts}
                     deletingDocPath={deletingDocPath}
                     confirmingDocPath={confirmingDocPath}
                     renamingDocPath={renamingDocPath}
@@ -1554,8 +1635,9 @@ export function EditorPage({
                     chapterDocs={chapterDocs}
                     layoutVersion={chapterLayoutVersion}
                     activePath={sidebarLivePath}
+                    refActivePath={refSidebarActivePath}
                     activeDirty={isDirty}
-                    liveWordCount={liveWordCount}
+                    liveWordCounts={sidebarLiveWordCounts}
                     deletingDocPath={deletingDocPath}
                     confirmingDocPath={confirmingDocPath}
                     renamingDocPath={renamingDocPath}
