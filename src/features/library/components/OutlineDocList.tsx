@@ -275,7 +275,16 @@ export function OutlineDocList({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+        minWidth: 0,
+        width: "100%",
+        overflow: "hidden",
+      }}
+    >
       {loading && outlineDocs.length > 0 ? (
         <div style={{ fontSize: 10, color: "var(--text-sub)" }}>加载顺序…</div>
       ) : null}
@@ -302,6 +311,8 @@ export function OutlineDocList({
                 display: "flex",
                 gap: 5,
                 opacity: pointerDragPath === doc.path ? 0.45 : 1,
+                minWidth: 0,
+                width: "100%",
               }}
             >
               <div
@@ -342,6 +353,7 @@ export function OutlineDocList({
                   onBlur={() => void onSubmitRename(doc)}
                   style={{
                     flex: 1,
+                    minWidth: 0,
                     padding: "5px 7px",
                     borderRadius: 8,
                     border: "1px solid var(--accent)",
@@ -354,9 +366,12 @@ export function OutlineDocList({
               ) : (
                 <button
                   type="button"
+                  title={doc.name}
                   onClick={() => void onOpenDoc(doc)}
                   style={{
                     flex: 1,
+                    minWidth: 0,
+                    overflow: "hidden",
                     textAlign: "left",
                     padding: "5px 7px",
                     borderRadius: 8,
@@ -374,6 +389,8 @@ export function OutlineDocList({
                 >
                   <span
                     style={{
+                      flex: 1,
+                      minWidth: 0,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
@@ -408,6 +425,7 @@ export function OutlineDocList({
                 disabled={deleting}
                 style={{
                   width: 56,
+                  flexShrink: 0,
                   borderRadius: 8,
                   border: "1px solid var(--btn-border)",
                   background: confirming ? "#fff4e5" : "var(--btn-bg)",

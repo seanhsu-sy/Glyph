@@ -457,6 +457,8 @@ export function ChapterLibraryPanel({
           gap: 5,
           paddingLeft: indent,
           opacity: draggingChapterPath === doc.path ? 0.45 : 1,
+          minWidth: 0,
+          width: "100%",
         }}
       >
         <div
@@ -499,6 +501,7 @@ export function ChapterLibraryPanel({
             onBlur={() => void onSubmitRename(doc)}
             style={{
               flex: 1,
+              minWidth: 0,
               padding: "5px 7px",
               borderRadius: 8,
               border: "1px solid var(--accent)",
@@ -511,10 +514,13 @@ export function ChapterLibraryPanel({
         ) : (
           <button
             type="button"
+            title={doc.name}
             onContextMenu={(e) => handleChapterContextMenu(doc, e)}
             onClick={() => void onOpenDoc(doc)}
             style={{
               flex: 1,
+              minWidth: 0,
+              overflow: "hidden",
               textAlign: "left",
               padding: "5px 7px",
               borderRadius: 8,
@@ -530,6 +536,8 @@ export function ChapterLibraryPanel({
           >
             <span
               style={{
+                flex: 1,
+                minWidth: 0,
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
@@ -564,6 +572,7 @@ export function ChapterLibraryPanel({
           disabled={deleting}
           style={{
             width: 56,
+            flexShrink: 0,
             borderRadius: 8,
             border: "1px solid var(--btn-border)",
             background: confirming ? "#fff4e5" : "var(--btn-bg)",
@@ -683,7 +692,15 @@ export function ChapterLibraryPanel({
   return (
     <div
       onContextMenu={handleListContextMenu}
-      style={{ display: "flex", flexDirection: "column", gap: 4, minHeight: 48 }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+        minHeight: 48,
+        minWidth: 0,
+        width: "100%",
+        overflow: "hidden",
+      }}
     >
       {layoutLoading && !displayLayout ? (
         <div style={{ fontSize: 10, color: "var(--text-sub)" }}>加载结构…</div>
@@ -757,6 +774,8 @@ export function ChapterLibraryPanel({
                     borderRadius: 8,
                     border: "1px solid var(--btn-border)",
                     background: "var(--card)",
+                    minWidth: 0,
+                    overflow: "hidden",
                   }}
                 >
                 <div
@@ -833,8 +852,13 @@ export function ChapterLibraryPanel({
                         toggleVolumeCollapsed(volumeId);
                       }
                     }}
+                    title={title}
                     style={{
                       flex: 1,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
                       fontSize: 11,
                       fontWeight: 600,
                       color: "var(--text)",
@@ -847,6 +871,7 @@ export function ChapterLibraryPanel({
                 )}
                 <span
                   style={{
+                    flexShrink: 0,
                     fontSize: 10,
                     color: "var(--text-sub)",
                     fontVariantNumeric: "tabular-nums",

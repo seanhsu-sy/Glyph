@@ -1461,10 +1461,12 @@ export function EditorPage({
           style={{
             width: 280,
             minWidth: 280,
+            maxWidth: 280,
             borderRight: "1px solid var(--border)",
             background: "var(--panel-bg)",
             display: "flex",
             flexDirection: "column",
+            overflow: "hidden",
           }}
         >
           <div
@@ -1586,7 +1588,15 @@ export function EditorPage({
               <div style={{ color: "#ef4444", fontSize: 10 }}>{docsError}</div>
             ) : (
               <>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    minWidth: 0,
+                    overflow: "hidden",
+                  }}
+                >
                   <div
                     style={{
                       fontSize: 11,
@@ -1620,7 +1630,15 @@ export function EditorPage({
                   />
                 </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    minWidth: 0,
+                    overflow: "hidden",
+                  }}
+                >
                   <div
                     style={{
                       fontSize: 11,
@@ -2590,8 +2608,11 @@ export function EditorPage({
                               <button
                                 key={doc.path}
                                 type="button"
+                                title={doc.name}
                                 onClick={() => void openChapterInReferenceSplit(doc)}
                                 style={{
+                                  width: "100%",
+                                  minWidth: 0,
                                   textAlign: "left",
                                   border: "1px solid var(--btn-border)",
                                   borderRadius: 8,
@@ -2600,6 +2621,9 @@ export function EditorPage({
                                   padding: "6px 8px",
                                   cursor: "pointer",
                                   fontSize: 11,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
                                 }}
                               >
                                 {doc.name}
