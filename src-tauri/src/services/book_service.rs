@@ -28,7 +28,7 @@ struct BookMeta {
     cover_file: Option<String>,
 }
 
-fn get_books_root() -> Result<PathBuf, String> {
+pub fn get_books_root() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("无法获取用户目录")?;
     Ok(home.join("Documents").join("GlyphBooks"))
 }

@@ -2,6 +2,7 @@ mod commands;
 mod models;
 mod services;
 
+use commands::backup::*;
 use commands::document::*;
 use commands::file::*;
 use commands::library::*;
@@ -19,6 +20,9 @@ pub fn run() {
         save_untitled_in_book,
         save_file_as,
         save_png_with_dialog,
+        create_backup_with_dialog,
+        pick_backup_file,
+        restore_backup,
         list_books,
         create_book,
         delete_book,

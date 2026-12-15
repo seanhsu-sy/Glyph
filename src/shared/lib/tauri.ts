@@ -61,6 +61,42 @@ export async function savePngWithDialog(
   });
 }
 
+export type BackupResult = { path: string; fileCount: number };
+export type BackupInfo = {
+  path: string;
+  /** "full" 全部 | "books" 只有书籍文件 */
+  kind: string;
+  createdAt: string;
+  appVersion: string;
+  bookCount: number;
+};
+export type RestoreResult = {
+  previousBooksPath: string | null;
+  localStorage: string | null;
+};
+
+/** 一键备份：弹出保存对话框；用户取消时返回 null */
+export async function createBackupWithDialog(
+  full: boolean,
+  localStorage: string | null,
+  defaultName: string,
+): Promise<BackupResult | null> {
+  return await invoke<BackupResult | null>("create_backup_with_dialog", {
+    full,
+    localStorage,
+    defaultName,
+  });
+}
+
+/** 选择备份文件并读取信息（不修改任何数据）；用户取消时返回 null */
+export async function pickBackupFile(): Promise<BackupInfo | null> {
+  return await invoke<BackupInfo | null>("pick_backup_file");
+}
+
+export async function restoreBackup(path: string): Promise<RestoreResult> {
+  return await invoke<RestoreResult>("restore_backup", { path });
+}
+
 export async function listBooks(): Promise<Book[]> {
   return await invoke<Book[]>("list_books");
 }

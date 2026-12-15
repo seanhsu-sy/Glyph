@@ -120,7 +120,7 @@ export function StatisticsPage({ onBack }: Props) {
                 marginBottom: 6,
               }}
             >
-              统计中心
+              写作总览
             </div>
 
             {editingSubtitle ? (

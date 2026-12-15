@@ -16,6 +16,7 @@ import {
   summarizeRange,
 } from "../statsRange";
 import { PosterExportDialog } from "../poster/PosterExportDialog";
+import { BackupControls } from "../backup/BackupControls";
 
 type StatisticsPanelProps = {
   books: Book[];
@@ -1478,7 +1479,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
         </div>
       </section>
 
-      <div style={{ display: "flex", justifyContent: "flex-start" }}>
+      <div style={{ display: "flex", justifyContent: "flex-start", gap: 8, flexWrap: "wrap" }}>
         <button
           type="button"
           onClick={() => setPosterOpen(true)}
@@ -1495,6 +1496,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
         >
           生成报告
         </button>
+        <BackupControls />
       </div>
     </div>
   );
