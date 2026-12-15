@@ -14,6 +14,8 @@ type ToolbarProps = {
   onAddSticky?: () => void;
   /** 选区添加伏笔 tag（仅 editor 模式） */
   onAddForeshadow?: () => void;
+  /** 「保存」按钮：由写作页提供统一的保存流程（global 模式） */
+  onSave?: () => void;
 };
 
 function getSaveStatusText(status: string, isDirty: boolean) {
@@ -50,6 +52,7 @@ export function Toolbar({
   onAnnotateSelection,
   onAddSticky,
   onAddForeshadow,
+  onSave,
 }: ToolbarProps) {
   const { openFile, saveFile, saveFileAs } = useFileActions();
 
@@ -70,12 +73,8 @@ export function Toolbar({
   useEffect(() => {
     if (mode !== "global") return;
 
+    // ⌘S 由写作页统一处理（避免同一次按键触发两次保存）
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void saveFile();
-      }
-
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
         void openFile();
@@ -84,7 +83,7 @@ export function Toolbar({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, openFile, saveFile]);
+  }, [mode, openFile]);
 
   if (mode === "editor") {
     return (
@@ -287,7 +286,11 @@ export function Toolbar({
           打开
         </button>
 
-        <button type="button" onClick={() => void saveFile()} style={buttonStyle}>
+        <button
+          type="button"
+          onClick={() => (onSave ? onSave() : void saveFile())}
+          style={buttonStyle}
+        >
           保存
         </button>
 

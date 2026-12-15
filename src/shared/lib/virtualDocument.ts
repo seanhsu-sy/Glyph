@@ -1,3 +1,6 @@
+/** 未命名文稿在标签页中的显示名 */
+export const UNTITLED_DISPLAY_NAME = "未命名";
+
 /** 未保存到磁盘的「未命名」文稿在内存中的路径占位（非真实文件） */
 export function virtualUntitledPath(bookId: string): string {
   return `glyph:untitled:${bookId}`;

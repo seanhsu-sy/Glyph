@@ -31,11 +31,11 @@ import { useWritingTracker } from "../features/stats/hooks/useWritingTracker";
 import {
   createDocument,
   deleteDocument,
+  getChapterLayout,
   listDocuments,
   readFile,
   renameDocument,
   saveFileContent,
-  saveUntitledInBook,
 } from "../shared/lib/tauri";
 import type { Book, DocumentItem } from "../shared/lib/tauri";
 import {
@@ -49,6 +49,10 @@ import {
   upsertAssociation,
   type AssociationRecord,
 } from "../shared/lib/associations";
+import {
+  firstChapterPathInLayout,
+  normalizeVolumeLayout,
+} from "../shared/lib/chapterLayout";
 import { ChapterLibraryPanel } from "../features/library/components/ChapterLibraryPanel";
 import type { ChapterLibraryPanelHandle } from "../features/library/components/ChapterLibraryPanel";
 import { OutlineDocList } from "../features/library/components/OutlineDocList";
@@ -57,7 +61,16 @@ import { resolveWritingTarget } from "../shared/lib/writingTarget";
 import { isPathInBook } from "../shared/lib/bookPath";
 import { useStableAnchors } from "../shared/lib/stableAnchors";
 import { countWords } from "../shared/lib/wordCount";
-import { isVirtualUntitledPath } from "../shared/lib/virtualDocument";
+import {
+  isVirtualUntitledPath,
+  UNTITLED_DISPLAY_NAME,
+  virtualUntitledPath,
+} from "../shared/lib/virtualDocument";
+import {
+  DEFAULT_WELCOME_MARKDOWN,
+  hasGlobalWelcomeBeenShown,
+  markGlobalWelcomeShown,
+} from "../shared/lib/welcomeContent";
 
 type EditorPageProps = {
   book: Book;
@@ -237,6 +250,8 @@ export function EditorPage({
   const [docs, setDocs] = useState<DocumentItem[]>([]);
   const docsRef = useRef<DocumentItem[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
+  /** 当前 docs 列表属于哪本书（换书后、新列表载入前为旧值） */
+  const [docsLoadedFor, setDocsLoadedFor] = useState<string | null>(null);
   const [docsError, setDocsError] = useState<string | null>(null);
 
   const [creatingChapter, setCreatingChapter] = useState(false);
@@ -262,6 +277,15 @@ export function EditorPage({
 
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [pendingSubmitting, setPendingSubmitting] = useState(false);
+
+  /** 未命名文稿首次保存时的「保存为章节」对话框 */
+  const [saveChapterDialog, setSaveChapterDialog] = useState<{
+    title: string;
+    error: string | null;
+    submitting: boolean;
+  } | null>(null);
+  const saveChapterResolverRef = useRef<((ok: boolean) => void) | null>(null);
+  const saveChapterPromiseRef = useRef<Promise<boolean> | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -566,6 +590,7 @@ export function EditorPage({
         return doc;
       });
       setDocs(merged);
+      setDocsLoadedFor(book.folderPath);
       setChapterLayoutVersion((v) => v + 1);
     } catch (err) {
       console.error(err);
@@ -579,34 +604,14 @@ export function EditorPage({
     if (!filePath) return true;
 
     if (isVirtualUntitledPath(filePath)) {
-      try {
-        setSaveStatus("saving");
-        const newPath = await saveUntitledInBook(book.folderPath, content);
-        const newName = fileNameFromDiskPath(newPath);
-        setFile({
-          filePath: newPath,
-          fileName: newName,
-          content,
-        });
-        setDirty(false);
-        setSaveStatus("saved");
-
-        if (activeTabId) {
-          updateTabContent(activeTabId, {
-            content,
-            isDirty: false,
-            fileName: newName,
-            filePath: newPath,
-          });
-        }
-
-        void loadDocs();
-        return true;
-      } catch (err) {
-        console.error("save failed", err);
-        setSaveStatus("unsaved");
-        return false;
-      }
+      // 未命名文稿：先询问章节名，再保存为本书章节（不再自动生成 Untitled.md）
+      if (saveChapterPromiseRef.current) return saveChapterPromiseRef.current;
+      const promise = new Promise<boolean>((resolve) => {
+        saveChapterResolverRef.current = resolve;
+      });
+      saveChapterPromiseRef.current = promise;
+      setSaveChapterDialog({ title: "", error: null, submitting: false });
+      return promise;
     }
 
     try {
@@ -723,6 +728,78 @@ export function EditorPage({
     syncEditorFromBookTab();
   }, [book.id, clearReferencePane, syncEditorFromBookTab]);
 
+  /**
+   * 未命名文稿只用于「本书还没有章节」的情况：
+   * - 无章节且无标签页 → 打开内存中的未命名文稿
+   * - 有章节 → 关闭未改动的未命名文稿；若没有其他标签页，按侧栏顺序打开第一章
+   */
+  const bookTabCount = bookTabs.length;
+  const docsReady = docsLoadedFor === book.folderPath;
+  const untitledTab =
+    bookTabs.find((t) => t.filePath === virtualUntitledPath(book.id)) ?? null;
+  const untitledDirty = untitledTab
+    ? untitledTab.id === activeTabId
+      ? isDirty
+      : untitledTab.isDirty
+    : false;
+  const autoOpeningChapterRef = useRef(false);
+
+  useEffect(() => {
+    if (!docsReady) return;
+
+    if (chapterDocs.length === 0) {
+      if (bookTabCount > 0) return;
+      const showWelcome = !hasGlobalWelcomeBeenShown();
+      openTab(book.id, {
+        filePath: virtualUntitledPath(book.id),
+        fileName: UNTITLED_DISPLAY_NAME,
+        content: showWelcome ? DEFAULT_WELCOME_MARKDOWN : "",
+      });
+      if (showWelcome) markGlobalWelcomeShown();
+      return;
+    }
+
+    let remainingTabs = bookTabCount;
+    if (untitledTab && !untitledDirty) {
+      closeTab(book.id, untitledTab.id);
+      remainingTabs -= 1;
+    }
+    if (remainingTabs > 0 || autoOpeningChapterRef.current) return;
+
+    autoOpeningChapterRef.current = true;
+    const chapterPaths = chapterDocs.map((d) => d.path);
+    void (async () => {
+      try {
+        let firstPath: string | null = chapterPaths[0] ?? null;
+        try {
+          const layout = normalizeVolumeLayout(
+            await getChapterLayout(book.folderPath, chapterPaths),
+          );
+          firstPath = firstChapterPathInLayout(layout, chapterPaths);
+        } catch (err) {
+          console.error("读取章节顺序失败，按文件顺序打开", err);
+        }
+        const doc = chapterDocs.find((d) => d.path === firstPath);
+        if (doc && useTabStore.getState().getBookTabs(book.id).length === 0) {
+          await openDocNow(doc);
+        }
+      } finally {
+        autoOpeningChapterRef.current = false;
+      }
+    })();
+  }, [
+    docsReady,
+    chapterDocs,
+    bookTabCount,
+    untitledTab,
+    untitledDirty,
+    book.id,
+    book.folderPath,
+    openTab,
+    closeTab,
+    openDocNow,
+  ]);
+
   useEffect(() => {
     setBookFolderPath(book.folderPath);
     return () => setBookFolderPath(null);
@@ -776,6 +853,9 @@ export function EditorPage({
     if (!filePath || !isDirty) return;
 
     setSaveStatus("unsaved");
+
+    // 未命名文稿不自动保存：需用户 ⌘S 并填写章节名
+    if (isVirtualUntitledPath(filePath)) return;
 
     const timer = window.setTimeout(() => {
       void handleSave();
@@ -1066,6 +1146,75 @@ export function EditorPage({
 
   const handleCancelPendingAction = () => {
     setPendingAction(null);
+  };
+
+  const finishSaveChapterDialog = (ok: boolean) => {
+    const resolve = saveChapterResolverRef.current;
+    saveChapterResolverRef.current = null;
+    saveChapterPromiseRef.current = null;
+    setSaveChapterDialog(null);
+    resolve?.(ok);
+  };
+
+  const handleSubmitSaveChapter = async () => {
+    const dlg = saveChapterDialog;
+    if (!dlg || dlg.submitting) return;
+    const title = dlg.title.trim();
+    if (!title) {
+      setSaveChapterDialog({ ...dlg, error: "请输入章节名" });
+      return;
+    }
+    setSaveChapterDialog({ ...dlg, submitting: true, error: null });
+
+    const vpath = virtualUntitledPath(book.id);
+    const text = useEditorStore.getState().content;
+
+    let created: DocumentItem;
+    try {
+      setSaveStatus("saving");
+      created = await createDocument(book.folderPath, title, "chapter");
+    } catch (err) {
+      setSaveStatus("unsaved");
+      setSaveChapterDialog({ ...dlg, submitting: false, error: String(err) });
+      return;
+    }
+
+    try {
+      await saveFileContent(created.path, text);
+    } catch (err) {
+      console.error("save untitled as chapter failed", err);
+      setSaveStatus("unsaved");
+      setSaveChapterDialog({
+        ...dlg,
+        submitting: false,
+        error: `章节已创建，但写入内容失败：${String(err)}`,
+      });
+      void loadDocs();
+      return;
+    }
+
+    const tab = useTabStore
+      .getState()
+      .tabs.find((t) => t.bookId === book.id && t.filePath === vpath);
+    if (tab) {
+      updateTabContent(tab.id, {
+        content: text,
+        isDirty: false,
+        fileName: created.name,
+        filePath: created.path,
+      });
+    }
+    if (useEditorStore.getState().filePath === vpath) {
+      setFile({
+        filePath: created.path,
+        fileName: created.name,
+        content: text,
+      });
+      setDirty(false);
+    }
+    setSaveStatus("saved");
+    void loadDocs();
+    finishSaveChapterDialog(true);
   };
 
   const handleAnnotateSelection = () => {
@@ -1495,23 +1644,6 @@ export function EditorPage({
           >
             <button
               type="button"
-              onClick={onBack}
-              title="切换书籍（书库浮层）"
-              style={{
-                border: "1px solid var(--btn-border)",
-                borderRadius: 8,
-                background: "var(--btn-bg)",
-                color: "var(--text)",
-                padding: "5px 8px",
-                cursor: "pointer",
-                fontSize: 11,
-              }}
-            >
-              书库
-            </button>
-
-            <button
-              type="button"
               onClick={handleBackRequest}
               style={{
                 border: "1px solid var(--btn-border)",
@@ -1799,6 +1931,18 @@ export function EditorPage({
                   draggable={false}
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (isVirtualUntitledPath(tab.filePath)) {
+                      const dirty =
+                        tab.id === activeTabId ? isDirty : tab.isDirty;
+                      if (
+                        dirty &&
+                        !window.confirm(
+                          "这篇未命名文稿还没有保存，关闭后内容会丢失。确定关闭吗？",
+                        )
+                      ) {
+                        return;
+                      }
+                    }
                     closeTab(book.id, tab.id);
                   }}
                   style={{
@@ -1821,7 +1965,7 @@ export function EditorPage({
           })}
         </div>
 
-        <Toolbar mode="global" />
+        <Toolbar mode="global" onSave={() => void handleSave()} />
 
         <div
           ref={rowContainerRef}
@@ -2943,6 +3087,110 @@ export function EditorPage({
             setAssociations(loadAssociations());
           }}
         />
+      ) : null}
+
+      {saveChapterDialog ? (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15,23,42,0.35)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 60,
+          }}
+        >
+          <div
+            style={{
+              width: 320,
+              borderRadius: 12,
+              background: "var(--card)",
+              border: "1px solid var(--border)",
+              boxShadow: "0 10px 30px rgba(0,0,0,0.15)",
+              padding: 16,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 13, color: "var(--text)" }}>
+              保存为本书章节
+            </div>
+            <input
+              type="text"
+              autoFocus
+              value={saveChapterDialog.title}
+              placeholder="输入章节名"
+              disabled={saveChapterDialog.submitting}
+              onChange={(e) =>
+                setSaveChapterDialog((d) =>
+                  d ? { ...d, title: e.target.value, error: null } : d,
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmitSaveChapter();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  finishSaveChapterDialog(false);
+                }
+              }}
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "6px 8px",
+                border: "1px solid var(--btn-border)",
+                borderRadius: 8,
+                outline: "none",
+                background: "var(--btn-bg)",
+                color: "var(--text)",
+                fontSize: 12,
+              }}
+            />
+            {saveChapterDialog.error ? (
+              <div style={{ fontSize: 11, color: "#ef4444" }}>
+                {saveChapterDialog.error}
+              </div>
+            ) : null}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => finishSaveChapterDialog(false)}
+                disabled={saveChapterDialog.submitting}
+                style={{
+                  border: "1px solid var(--btn-border)",
+                  borderRadius: 8,
+                  background: "var(--btn-bg)",
+                  color: "var(--text)",
+                  padding: "6px 10px",
+                  cursor: "pointer",
+                  fontSize: 11,
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSubmitSaveChapter()}
+                disabled={saveChapterDialog.submitting}
+                style={{
+                  border: "1px solid var(--btn-border)",
+                  borderRadius: 8,
+                  background: "rgba(59,130,246,0.12)",
+                  color: "var(--text)",
+                  padding: "6px 10px",
+                  cursor: "pointer",
+                  fontSize: 11,
+                }}
+              >
+                {saveChapterDialog.submitting ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {pendingAction ? (

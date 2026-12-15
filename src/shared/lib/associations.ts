@@ -124,7 +124,7 @@ export function associationRecordsForBook(
 
 export function fileNameFromPath(path: string | null): string {
   if (!path) return "—";
-  if (path.startsWith("glyph:untitled:")) return "Untitled.md";
+  if (path.startsWith("glyph:untitled:")) return "未命名";
   const parts = path.split(/[/\\]/);
   const last = parts[parts.length - 1];
   return last || path;

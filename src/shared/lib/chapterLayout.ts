@@ -305,3 +305,27 @@ export function moveVolumeInRoot(
   next.rootOrder.splice(idx, 0, entry);
   return next;
 }
+
+/**
+ * 按侧栏显示顺序（含卷内章节）返回第一个章节路径；布局为空时退回 chapterPaths[0]。
+ */
+export function firstChapterPathInLayout(
+  layout: ChapterLayout,
+  chapterPaths: string[],
+): string | null {
+  const existing = new Set(chapterPaths);
+  const inVolumes = getVolumeAssignedChapterPaths(layout);
+  for (const entry of layout.rootOrder) {
+    if (entry.type === "chapter") {
+      if (existing.has(entry.path) && !inVolumes.has(entry.path)) {
+        return entry.path;
+      }
+    } else {
+      const first = (layout.volumeChapters[entry.id] ?? []).find((p) =>
+        existing.has(p),
+      );
+      if (first) return first;
+    }
+  }
+  return chapterPaths[0] ?? null;
+}

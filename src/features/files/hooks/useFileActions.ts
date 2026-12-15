@@ -2,7 +2,6 @@ import { useCallback } from "react";
 
 import { useEditorStore } from "../../../app/store/editorStore";
 import { useTabStore } from "../../../app/store/tabStore";
-import { saveUntitledInBook } from "../../../shared/lib/tauri";
 import { isVirtualUntitledPath } from "../../../shared/lib/virtualDocument";
 import { openMarkdownFile, saveFileAs, saveMarkdownFile } from "../services/fileService";
 
@@ -19,7 +18,6 @@ export function useFileActions() {
 
   const filePath = useEditorStore((s) => s.filePath);
   const content = useEditorStore((s) => s.content);
-  const bookFolderPath = useEditorStore((s) => s.bookFolderPath);
 
   const openFile = useCallback(async (): Promise<void> => {
     const opened = await openMarkdownFile();
@@ -78,35 +76,8 @@ export function useFileActions() {
       return;
     }
 
+    // 未命名文稿由写作页的「保存为章节」流程处理；此处退回另存为，不再自动生成 Untitled.md
     if (isVirtualUntitledPath(filePath)) {
-      if (bookFolderPath) {
-        try {
-          setSaveStatus("saving");
-          const newPath = await saveUntitledInBook(bookFolderPath, content);
-          const nextName = fileNameFromPath(newPath);
-          setFile({
-            filePath: newPath,
-            fileName: nextName,
-            content,
-          });
-          setDirty(false);
-          setSaveStatus("saved");
-          const { tabs, updateTabContent } = useTabStore.getState();
-          const tab = tabs.find((t) => t.filePath === filePath);
-          if (tab) {
-            updateTabContent(tab.id, {
-              content,
-              isDirty: false,
-              fileName: nextName,
-              filePath: newPath,
-            });
-          }
-        } catch (err) {
-          console.error("save failed", err);
-          setSaveStatus("unsaved");
-        }
-        return;
-      }
       await saveFileAsAction();
       return;
     }
@@ -123,7 +94,6 @@ export function useFileActions() {
   }, [
     filePath,
     content,
-    bookFolderPath,
     setDirty,
     setSaveStatus,
     saveFileAsAction,
