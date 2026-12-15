@@ -96,6 +96,46 @@ pub async fn save_file_as(app: AppHandle, content: String) -> Result<Option<Stri
 
     Ok(Some(path))
 }
+/// 弹出系统保存对话框，将 base64 编码的 PNG 写入用户选择的位置（统计中心「导出图片」）。
+#[tauri::command]
+pub async fn save_png_with_dialog(
+    app: AppHandle,
+    base64_data: String,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.as_bytes())
+        .map_err(|e| format!("图片数据无效: {}", e))?;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .add_filter("PNG 图片", &["png"])
+        .set_file_name(&default_name)
+        .save_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+
+    let selected = rx.recv().map_err(|_| "Dialog canceled".to_string())?;
+    let Some(file_path) = selected else {
+        return Ok(None);
+    };
+    let mut path_buf = file_path
+        .into_path()
+        .map_err(|_| "Failed to resolve selected save path".to_string())?;
+    let is_png = path_buf
+        .extension()
+        .map(|e| e.to_string_lossy().eq_ignore_ascii_case("png"))
+        .unwrap_or(false);
+    if !is_png {
+        path_buf.set_extension("png");
+    }
+
+    fs::write(&path_buf, bytes).map_err(|e| format!("保存图片失败: {}", e))?;
+    Ok(Some(path_buf.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 pub fn read_file(path: String) -> Result<String, String> {
     let content = fs::read_to_string(&path)

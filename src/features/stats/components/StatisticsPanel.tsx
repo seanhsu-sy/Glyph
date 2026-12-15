@@ -6,6 +6,16 @@ import {
   type WritingLog,
 } from "../../../shared/lib/stats";
 import type { Book } from "../../../shared/lib/tauri";
+import {
+  addDaysKey,
+  buildRangeDays,
+  emptyDay,
+  formatLocalDateKey,
+  formatSpeed,
+  parseDateKey,
+  summarizeRange,
+} from "../statsRange";
+import { PosterExportDialog } from "../poster/PosterExportDialog";
 
 type StatisticsPanelProps = {
   books: Book[];
@@ -55,11 +65,6 @@ function formatHours(ms: number) {
   return (ms / 3600000).toFixed(1);
 }
 
-function formatSpeed(words: number, durationMs: number) {
-  if (!durationMs || durationMs <= 0) return 0;
-  return Math.round((words / durationMs) * 1000 * 60 * 60);
-}
-
 function getIntensity(words: number) {
   const w = Math.max(0, words);
   if (w >= 2000) return "level-4";
@@ -71,13 +76,6 @@ function getIntensity(words: number) {
 
 function getTargetStorageKey(scope: string) {
   return `writing_target_${scope}`;
-}
-
-function formatLocalDateKey(date: Date) {
-  const y = date.getFullYear();
-  const m = `${date.getMonth() + 1}`.padStart(2, "0");
-  const d = `${date.getDate()}`.padStart(2, "0");
-  return `${y}-${m}-${d}`;
 }
 
 function getTodayLocalDateString() {
@@ -140,31 +138,6 @@ function startOfWeekMonday(date: Date) {
 }
 
 
-function parseDateKey(key: string) {
-  const [y, m, d] = key.split("-").map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
-}
-
-function addDaysKey(key: string, days: number) {
-  const date = parseDateKey(key);
-  date.setDate(date.getDate() + days);
-  return formatLocalDateKey(date);
-}
-
-function emptyDay(date: string): DailyStat {
-  return { date, totalWords: 0, totalDurationMs: 0, sessions: 0 };
-}
-
-/** 所选范围内的每一天（无记录的日子补 0），热力图与总结共用这一份数据 */
-function buildRangeDays(stats: DailyStat[], startKey: string, endKey: string) {
-  const map = buildDailyRangeMap(stats);
-  const result: DailyStat[] = [];
-  for (let key = startKey; key <= endKey; key = addDaysKey(key, 1)) {
-    result.push(map.get(key) ?? emptyDay(key));
-  }
-  return result;
-}
-
 /** 按周排列的热力图：从开始日期所在周的周一，到结束日期所在周 */
 function buildRangeCalendar(rangeDays: DailyStat[], startKey: string, endKey: string) {
   const map = buildDailyRangeMap(rangeDays);
@@ -198,50 +171,6 @@ function buildRangeCalendar(rangeDays: DailyStat[], startKey: string, endKey: st
   }
 
   return { columns, monthLabels };
-}
-
-/** 所选范围的总结（与热力图使用同一份 rangeDays） */
-function summarizeRange(rangeDays: DailyStat[]) {
-  const active = rangeDays.filter((d) => d.totalWords > 0);
-  const totalWords = rangeDays.reduce((sum, d) => sum + d.totalWords, 0);
-  const totalDurationMs = rangeDays.reduce((sum, d) => sum + d.totalDurationMs, 0);
-
-  let longestStreak = 0;
-  let run = 0;
-  for (const d of rangeDays) {
-    run = d.totalWords > 0 ? run + 1 : 0;
-    longestStreak = Math.max(longestStreak, run);
-  }
-
-  const bestDay =
-    active.length > 0
-      ? active.reduce((best, cur) => (cur.totalWords > best.totalWords ? cur : best))
-      : null;
-
-  const monthTotals = new Map<string, number>();
-  for (const d of rangeDays) {
-    const m = d.date.slice(0, 7);
-    monthTotals.set(m, (monthTotals.get(m) ?? 0) + d.totalWords);
-  }
-  let bestMonth: { month: string; words: number } | null = null;
-  for (const [month, words] of monthTotals) {
-    if (words > 0 && (!bestMonth || words > bestMonth.words)) {
-      bestMonth = { month, words };
-    }
-  }
-
-  return {
-    totalWords,
-    totalDurationMs,
-    activeDays: active.length,
-    totalDays: rangeDays.length,
-    longestStreak,
-    bestDay,
-    bestMonth,
-    averageWords: active.length > 0 ? Math.round(totalWords / active.length) : 0,
-    averageMinutes:
-      active.length > 0 ? Math.round(totalDurationMs / active.length / 60000) : 0,
-  };
 }
 
 function getDocNameFromPath(docPath: string) {
@@ -288,6 +217,7 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
   const [targetInput, setTargetInput] = useState("2000");
 
   const [selectedDate, setSelectedDate] = useState<string>(getTodayLocalDateString());
+  const [posterOpen, setPosterOpen] = useState(false);
 
   /** 热力图与总结的统计范围 */
   const [rangePreset, setRangePreset] = useState<RangePreset>("last365");
@@ -474,27 +404,10 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
   };
 
   const maxTrendWords = Math.max(...trendStats.map((item) => item.totalWords), 1);
-  const activeCalendarDays = calendarSourceStats.filter((item) => item.totalWords > 0);
-  const bestDay =
-    activeCalendarDays.length > 0
-      ? activeCalendarDays.reduce((best, current) =>
-          current.totalWords > best.totalWords ? current : best,
-        )
-      : null;
-
-  const totalActiveWords = activeCalendarDays.reduce((sum, item) => sum + item.totalWords, 0);
-  const totalActiveDuration = activeCalendarDays.reduce(
-    (sum, item) => sum + item.totalDurationMs,
-    0,
-  );
-  const averageWords =
-    activeCalendarDays.length > 0
-      ? Math.round(totalActiveWords / activeCalendarDays.length)
-      : 0;
-  const averageMinutes =
-    activeCalendarDays.length > 0
-      ? Math.round(totalActiveDuration / activeCalendarDays.length / 60000)
-      : 0;
+  const activeCalendarDays = calendarSourceStats.filter((item) => item.sessions > 0);
+  const bestDay = rangeSummary.bestDay;
+  const averageWords = rangeSummary.averageWords;
+  const averageMinutes = rangeSummary.averageMinutes;
 
   const selectedSummary =
     dailyStats.find((item) => item.date === selectedDate) ?? {
@@ -645,6 +558,10 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
         `}
       </style>
 
+      {posterOpen ? (
+        <PosterExportDialog books={books} onClose={() => setPosterOpen(false)} />
+      ) : null}
+
       <section className="stats-card">
         <div
           style={{
@@ -682,6 +599,23 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
               ))}
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setPosterOpen(true)}
+            title="按时间、书籍和数据类型生成一张正方形 PNG 图片"
+            style={{
+              padding: "8px 14px",
+              border: "1px solid var(--accent)",
+              borderRadius: 10,
+              background: "var(--accent-soft)",
+              color: "var(--text)",
+              cursor: "pointer",
+              fontSize: 12,
+            }}
+          >
+            导出图片
+          </button>
 
           <div
             style={{

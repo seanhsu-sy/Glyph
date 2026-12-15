@@ -50,6 +50,17 @@ export async function saveFileAsByDialog(content: string): Promise<string | null
   return await invoke<string | null>("save_file_as", { content });
 }
 
+/** 弹出保存对话框并写入 PNG；用户取消时返回 null */
+export async function savePngWithDialog(
+  base64Data: string,
+  defaultName: string,
+): Promise<string | null> {
+  return await invoke<string | null>("save_png_with_dialog", {
+    base64Data,
+    defaultName,
+  });
+}
+
 export async function listBooks(): Promise<Book[]> {
   return await invoke<Book[]>("list_books");
 }

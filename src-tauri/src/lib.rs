@@ -18,6 +18,7 @@ pub fn run() {
         save_file_content,
         save_untitled_in_book,
         save_file_as,
+        save_png_with_dialog,
         list_books,
         create_book,
         delete_book,
