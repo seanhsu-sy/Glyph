@@ -28,6 +28,12 @@ type Props = {
   onClose: () => void;
 };
 
+/** 与书库一致：空分组显示为「未分组」 */
+const UNGROUPED = "未分组";
+function groupOf(book: Book) {
+  return book.group?.trim() || UNGROUPED;
+}
+
 const PRESETS: { id: RangePresetId; label: string }[] = [
   { id: "all", label: "全部时间" },
   { id: "thisWeek", label: "本周" },
@@ -79,8 +85,18 @@ export function PosterExportDialog({ books, onClose }: Props) {
   const [customStart, setCustomStart] = useState(`${today.slice(0, 4)}-01-01`);
   const [customEnd, setCustomEnd] = useState(today);
 
-  const [allBooks, setAllBooks] = useState(true);
+  /** 统计范围：全部书籍 / 按分组 / 按书籍 */
+  const [scopeMode, setScopeMode] = useState<"all" | "groups" | "books">("all");
+  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [selectedBookIds, setSelectedBookIds] = useState<string[]>([]);
+  const allBooks = scopeMode === "all";
+
+  const groupNames = useMemo(() => {
+    const names = [...new Set(books.map((b) => groupOf(b)))];
+    return names.sort((a, b) =>
+      a === UNGROUPED ? -1 : b === UNGROUPED ? 1 : a.localeCompare(b, "zh-CN"),
+    );
+  }, [books]);
 
   const [metrics, setMetrics] = useState<PosterMetricId[]>(POSTER_METRICS.map((m) => m.id));
   const [charts, setCharts] = useState<PosterChartId[]>(["heatmap"]);
@@ -125,10 +141,13 @@ export function PosterExportDialog({ books, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const scopeBooks = useMemo(
-    () => (allBooks ? books : books.filter((b) => selectedBookIds.includes(b.id))),
-    [allBooks, books, selectedBookIds],
-  );
+  const scopeBooks = useMemo(() => {
+    if (scopeMode === "all") return books;
+    if (scopeMode === "groups") {
+      return books.filter((b) => selectedGroups.includes(groupOf(b)));
+    }
+    return books.filter((b) => selectedBookIds.includes(b.id));
+  }, [scopeMode, books, selectedGroups, selectedBookIds]);
 
   /** 与统计中心同一套计算：所选书籍的每日数据 → 范围内每一天 → 范围总结 */
   const daily = useMemo(() => {
@@ -175,7 +194,12 @@ export function PosterExportDialog({ books, onClose }: Props) {
     () => ({
       rangeStart: range.start,
       rangeEnd: range.end,
-      bookTitles: allBooks ? null : scopeBooks.map((b) => b.title),
+      scope:
+        scopeMode === "all"
+          ? { kind: "all" as const }
+          : scopeMode === "groups"
+            ? { kind: "groups" as const, names: groupNames.filter((g) => selectedGroups.includes(g)) }
+            : { kind: "books" as const, titles: scopeBooks.map((b) => b.title) },
       summary,
       rangeDays,
       bookShare,
@@ -183,7 +207,7 @@ export function PosterExportDialog({ books, onClose }: Props) {
       charts: orderedCharts,
       theme,
     }),
-    [range, allBooks, scopeBooks, summary, rangeDays, bookShare, orderedMetrics, orderedCharts, theme],
+    [range, scopeMode, groupNames, selectedGroups, scopeBooks, summary, rangeDays, bookShare, orderedMetrics, orderedCharts, theme],
   );
 
   const loaded = allDaily !== null;
@@ -317,20 +341,57 @@ export function PosterExportDialog({ books, onClose }: Props) {
 
           <div>
             <div style={sectionTitle}>书籍</div>
-            <label style={checkRow}>
-              <input
-                type="checkbox"
-                checked={allBooks}
-                onChange={(e) => {
-                  setAllBooks(e.currentTarget.checked);
-                  if (!e.currentTarget.checked && selectedBookIds.length === 0) {
-                    setSelectedBookIds(books.map((b) => b.id));
-                  }
-                }}
-              />
-              全部书籍
-            </label>
-            {!allBooks ? (
+            <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+              {(
+                [
+                  ["all", "全部书籍"],
+                  ["groups", "按分组"],
+                  ["books", "按书籍"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setScopeMode(mode);
+                    if (mode === "groups" && selectedGroups.length === 0) {
+                      setSelectedGroups(groupNames);
+                    }
+                    if (mode === "books" && selectedBookIds.length === 0) {
+                      setSelectedBookIds(books.map((b) => b.id));
+                    }
+                  }}
+                  style={chipStyle(scopeMode === mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {scopeMode === "groups" ? (
+              <div style={{ maxHeight: 140, overflowY: "auto", paddingLeft: 4 }}>
+                {groupNames.map((g) => {
+                  const count = books.filter((b) => groupOf(b) === g).length;
+                  return (
+                    <label key={g} style={checkRow} title={g}>
+                      <input
+                        type="checkbox"
+                        checked={selectedGroups.includes(g)}
+                        onChange={() => setSelectedGroups((list) => toggle(list, g))}
+                      />
+                      <span
+                        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      >
+                        {g}
+                      </span>
+                      <span style={{ fontSize: 10, color: "var(--text-sub)", flexShrink: 0 }}>
+                        {count} 本
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null}
+            {scopeMode === "books" ? (
               <div style={{ maxHeight: 140, overflowY: "auto", paddingLeft: 4 }}>
                 {books.map((b) => (
                   <label key={b.id} style={checkRow} title={b.title}>
@@ -471,7 +532,9 @@ export function PosterExportDialog({ books, onClose }: Props) {
           {loadError ? (
             <div style={{ fontSize: 12, color: "#ef4444" }}>读取统计数据失败：{loadError}</div>
           ) : noBook ? (
-            <div style={{ fontSize: 12, color: "var(--text-sub)" }}>请至少选择一本书</div>
+            <div style={{ fontSize: 12, color: "var(--text-sub)" }}>
+              {scopeMode === "groups" ? "请至少选择一个包含书籍的分组" : "请至少选择一本书"}
+            </div>
           ) : (
             <canvas
               ref={canvasRef}

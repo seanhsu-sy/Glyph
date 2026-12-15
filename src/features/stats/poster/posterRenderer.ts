@@ -49,8 +49,11 @@ export const POSTER_CHARTS: { id: PosterChartId; label: string }[] = [
 export type PosterInput = {
   rangeStart: string;
   rangeEnd: string;
-  /** null 表示全部书籍（不显示书名） */
-  bookTitles: string[] | null;
+  /** 统计范围：全部书籍（不显示名称）、按分组（显示分组名）、按书籍（显示书名） */
+  scope:
+    | { kind: "all" }
+    | { kind: "groups"; names: string[] }
+    | { kind: "books"; titles: string[] };
   summary: RangeSummary;
   rangeDays: DailyStat[];
   bookShare: { title: string; words: number }[];
@@ -123,20 +126,31 @@ function fitSize(
   return minSize;
 }
 
-/** 书名行：放不下时改为「《A》《B》等 N 本」，单个书名过长时用省略号 */
-function bookLine(ctx: CanvasRenderingContext2D, titles: string[], maxWidth: number) {
-  const full = titles.map((t) => `《${t}》`).join(" ");
+/**
+ * 范围行（书名或分组名）：放不下时改为「《A》《B》等 N 本」/「「A」「B」等 N 组」，
+ * 单个名称过长时用省略号
+ */
+function scopeLine(
+  ctx: CanvasRenderingContext2D,
+  names: string[],
+  maxWidth: number,
+  open: string,
+  close: string,
+  unit: string,
+) {
+  const wrap = (t: string) => `${open}${t}${close}`;
+  const full = names.map(wrap).join(" ");
   if (ctx.measureText(full).width <= maxWidth) return full;
-  for (let k = titles.length - 1; k >= 1; k -= 1) {
-    const text = `${titles.slice(0, k).map((t) => `《${t}》`).join(" ")} 等 ${titles.length} 本`;
+  for (let k = names.length - 1; k >= 1; k -= 1) {
+    const text = `${names.slice(0, k).map(wrap).join(" ")} 等 ${names.length} ${unit}`;
     if (ctx.measureText(text).width <= maxWidth) return text;
   }
-  const suffix = titles.length > 1 ? ` 等 ${titles.length} 本` : "";
-  let name = titles[0];
-  while (name.length > 1 && ctx.measureText(`《${name}…》${suffix}`).width > maxWidth) {
+  const suffix = names.length > 1 ? ` 等 ${names.length} ${unit}` : "";
+  let name = names[0];
+  while (name.length > 1 && ctx.measureText(`${open}${name}…${close}${suffix}`).width > maxWidth) {
     name = name.slice(0, -1);
   }
-  return `《${name}…》${suffix}`;
+  return `${open}${name}…${close}${suffix}`;
 }
 
 function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxWidth: number) {
@@ -434,7 +448,9 @@ export function posterTexts(input: PosterInput) {
     "0123456789,.—%…·/月年等本其他小时分钟字天场",
     input.rangeStart,
     input.rangeEnd,
-    ...(input.bookTitles ?? []),
+    ...(input.scope.kind === "groups" ? input.scope.names : []),
+    ...(input.scope.kind === "books" ? input.scope.titles : []),
+    "「」《》",
     ...input.bookShare.map((b) => b.title),
     ...POSTER_METRICS.map((m) => m.label),
     ...POSTER_CHARTS.map((c) => c.label),
@@ -480,10 +496,20 @@ export function renderPoster(
   let y = PAD + 26;
 
   // 书名（全部书籍时不显示）
-  if (input.bookTitles && input.bookTitles.length > 0) {
+  const scopeNames =
+    input.scope.kind === "groups"
+      ? input.scope.names
+      : input.scope.kind === "books"
+        ? input.scope.titles
+        : [];
+  if (scopeNames.length > 0) {
     setFont(ctx, 700, 30);
     ctx.fillStyle = p.text;
-    ctx.fillText(bookLine(ctx, input.bookTitles, W), PAD, y + 48);
+    const line =
+      input.scope.kind === "groups"
+        ? scopeLine(ctx, scopeNames, W, "「", "」", "组")
+        : scopeLine(ctx, scopeNames, W, "《", "》", "本");
+    ctx.fillText(line, PAD, y + 48);
     y += 48;
   }
 
