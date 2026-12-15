@@ -34,6 +34,7 @@ import {
 import { countWords } from "../../../shared/lib/wordCount";
 import { extractTags, useEditorActions } from "../hooks/useEditorActions";
 import type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
+import { moveTableCell, runTableCommand } from "../markdownTable";
 
 export type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
 export { getMarkdownEditorHandle } from "../editorPaneRegistry";
@@ -680,6 +681,14 @@ export function MarkdownEditor({
         };
       },
 
+      applyTableCommand: (cmd) => {
+        const view = viewRef.current;
+        if (!view) return false;
+        const ok = runTableCommand(view, cmd);
+        view.focus();
+        return ok;
+      },
+
       undo: () => {
         const view = viewRef.current;
         if (!view) return;
@@ -715,6 +724,11 @@ export function MarkdownEditor({
         {
           key: "Enter",
           run: handleSmartEnter,
+        },
+        {
+          key: "Tab",
+          run: (view) => moveTableCell(view, 1),
+          shift: (view) => moveTableCell(view, -1),
         },
         {
           key: "Mod-y",

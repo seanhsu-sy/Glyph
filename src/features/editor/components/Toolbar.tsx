@@ -7,6 +7,7 @@ import {
 } from "../../../app/store/editorStore";
 import { getMarkdownEditorHandle } from "./MarkdownEditor";
 import { useFileActions } from "../../files/hooks/useFileActions";
+import type { TableCommand } from "../markdownTable";
 
 type ToolbarMode = "global" | "editor";
 
@@ -143,6 +144,36 @@ export function Toolbar({
         >
           I
         </button>
+
+        <select
+          value=""
+          title="表格：插入表格，或把光标放在表格里进行行列操作（Tab 在格子间跳转）"
+          onChange={(e) => {
+            const cmd = e.currentTarget.value as TableCommand | "";
+            e.currentTarget.value = "";
+            if (!cmd) return;
+            const ok = getMarkdownEditorHandle()?.applyTableCommand(cmd);
+            if (ok === false) {
+              window.alert(
+                cmd === "insert"
+                  ? "光标已在表格里，请移到表格外再插入新表格。"
+                  : "请先把光标放在表格里。",
+              );
+            }
+          }}
+          style={{
+            ...smallButtonStyle,
+            padding: "5px 8px",
+          }}
+        >
+          <option value="">表格</option>
+          <option value="insert">插入表格</option>
+          <option value="addRow">下方插入一行</option>
+          <option value="addColumn">右侧插入一列</option>
+          <option value="deleteRow">删除当前行</option>
+          <option value="deleteColumn">删除当前列</option>
+          <option value="format">整理对齐</option>
+        </select>
 
         <select
           value={fontFamily}
