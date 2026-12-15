@@ -32,6 +32,7 @@ import {
   createDocument,
   deleteDocument,
   getChapterLayout,
+  listBooks,
   listDocuments,
   readFile,
   renameDocument,
@@ -78,6 +79,8 @@ type EditorPageProps = {
   onBack: () => void;
   /** 完全回到全屏书库（⌘⇧L） */
   onExitToLibrary: () => void;
+  /** 从章节栏直接切换到另一本书（各书标签页独立保留） */
+  onSwitchBook: (book: Book) => void;
 };
 
 type PendingAction =
@@ -163,6 +166,7 @@ const MIN_LIBRARY_W = 220;
 const DEFAULT_SIDE_W = 320;
 const DEFAULT_REF_SPLIT_W = 400;
 const DEFAULT_LIBRARY_W = 280;
+const MAX_LIBRARY_W = 560;
 const SPLIT_DIVIDER_W = 6;
 
 function fileNameFromDiskPath(path: string): string {
@@ -174,6 +178,7 @@ export function EditorPage({
   book,
   onBack,
   onExitToLibrary,
+  onSwitchBook,
 }: EditorPageProps) {
   const content = useEditorStore((s) => s.content);
   const filePath = useEditorStore((s) => s.filePath);
@@ -322,6 +327,20 @@ export function EditorPage({
   });
 
   const rowContainerRef = useRef<HTMLDivElement>(null);
+  const libraryPanelRef = useRef<HTMLDivElement>(null);
+
+  /** 章节栏顶部的「切换书籍」下拉列表 */
+  const [allBooks, setAllBooks] = useState<Book[]>([]);
+  const refreshAllBooks = useCallback(async () => {
+    try {
+      setAllBooks(await listBooks());
+    } catch (err) {
+      console.error("读取书籍列表失败", err);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshAllBooks();
+  }, [book.id, refreshAllBooks]);
   const editorSplitRef = useRef<HTMLDivElement>(null);
   const draggingSplitRef = useRef(false);
   const draggingLibraryRef = useRef(false);
@@ -417,11 +436,14 @@ export function EditorPage({
       if (w !== null) setReferenceSplitWidthPx(w);
     };
     const onMove = (e: PointerEvent) => {
-      if (draggingLibraryRef.current && rowContainerRef.current) {
-        const rect = rowContainerRef.current.getBoundingClientRect();
+      if (draggingLibraryRef.current && libraryPanelRef.current) {
+        const rect = libraryPanelRef.current.getBoundingClientRect();
         const maxW = Math.max(
           MIN_LIBRARY_W,
-          rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W * 2,
+          Math.min(
+            MAX_LIBRARY_W,
+            window.innerWidth - rect.left - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W,
+          ),
         );
         const raw = e.clientX - rect.left;
         const clamped = Math.min(Math.max(MIN_LIBRARY_W, raw), maxW);
@@ -1488,6 +1510,11 @@ export function EditorPage({
 
   const openDocInReferenceSplit = useCallback(
     async (doc: DocumentItem) => {
+      // 同一文件不能同时在两侧编辑，否则后保存的一侧会覆盖另一侧
+      if (doc.path === filePath) {
+        window.alert("这篇文档已在主编辑区打开，请在分屏中选择另一篇。");
+        return;
+      }
       try {
         const text = await readFile(doc.path);
         setReferenceFile({
@@ -1499,7 +1526,7 @@ export function EditorPage({
         console.error(err);
       }
     },
-    [setReferenceFile],
+    [setReferenceFile, filePath],
   );
 
   const handleOpenReferences = () => {
@@ -1620,12 +1647,13 @@ export function EditorPage({
       }}
     >
       {libraryOpen ? (
+        <>
         <div
+          ref={libraryPanelRef}
           style={{
-            width: 280,
-            minWidth: 280,
-            maxWidth: 280,
-            borderRight: "1px solid var(--border)",
+            width: libraryPanelWidthPx,
+            minWidth: MIN_LIBRARY_W,
+            flexShrink: 0,
             background: "var(--panel-bg)",
             display: "flex",
             flexDirection: "column",
@@ -1657,6 +1685,35 @@ export function EditorPage({
             >
               返回
             </button>
+
+            <select
+              value={book.id}
+              title="切换书籍"
+              onFocus={() => void refreshAllBooks()}
+              onChange={(e) => {
+                const next = allBooks.find((b) => b.id === e.currentTarget.value);
+                if (next && next.id !== book.id) onSwitchBook(next);
+              }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                border: "1px solid var(--btn-border)",
+                borderRadius: 8,
+                background: "var(--btn-bg)",
+                color: "var(--text)",
+                padding: "4px 6px",
+                fontSize: 11,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {(allBooks.some((b) => b.id === book.id) ? allBooks : [book, ...allBooks]).map(
+                (b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title}
+                  </option>
+                ),
+              )}
+            </select>
 
             <button
               type="button"
@@ -1842,6 +1899,26 @@ export function EditorPage({
             )}
           </div>
         </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="拖动调整章节栏宽度"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            draggingLibraryRef.current = true;
+            (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+          }}
+          onDoubleClick={() => setLibraryPanelWidthPx(DEFAULT_LIBRARY_W)}
+          style={{
+            width: SPLIT_DIVIDER_W,
+            flexShrink: 0,
+            cursor: "col-resize",
+            touchAction: "none",
+            userSelect: "none",
+            background: "var(--border)",
+          }}
+        />
+        </>
       ) : null}
 
       <div
@@ -1901,13 +1978,14 @@ export function EditorPage({
                   alignItems: "center",
                   gap: 6,
                   minWidth: 0,
-                  maxWidth: 220,
+                  // 当前标签页显示完整标题，其他标签页过长时省略
+                  maxWidth: tabActive ? "none" : 220,
                   padding: "4px 8px",
                   borderRadius: 8,
                   border: "1px solid var(--btn-border)",
                   background: tabActive ? "rgba(59,130,246,0.12)" : "var(--btn-bg)",
                   cursor: "pointer",
-                  flexShrink: 1,
+                  flexShrink: tabActive ? 0 : 1,
                 }}
               >
                 <span
@@ -2081,9 +2159,8 @@ export function EditorPage({
                         style={{
                           fontSize: 11,
                           color: "var(--text-sub)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          whiteSpace: "normal",
+                          overflowWrap: "anywhere",
                         }}
                         title={refFileName}
                       >
@@ -2732,8 +2809,9 @@ export function EditorPage({
                           cursor: "pointer",
                           fontSize: 11,
                         }}
+                        title="在主编辑区右侧分屏打开章节或大纲"
                       >
-                        章节
+                        分屏
                       </button>
                     </div>
                     <div
@@ -2771,7 +2849,7 @@ export function EditorPage({
                             gap: 6,
                           }}
                         >
-                          {chapterDocs.length === 0 ? (
+                          {chapterDocs.length === 0 && outlineDocs.length === 0 ? (
                             <div
                               style={{
                                 fontSize: 11,
@@ -2779,34 +2857,61 @@ export function EditorPage({
                                 padding: 6,
                               }}
                             >
-                              本书暂无章节。
+                              本书暂无章节或大纲。
                             </div>
                           ) : (
-                            chapterDocs.map((doc) => (
-                              <button
-                                key={doc.path}
-                                type="button"
-                                title={doc.name}
-                                onClick={() => void openDocInReferenceSplit(doc)}
-                                style={{
-                                  width: "100%",
-                                  minWidth: 0,
-                                  textAlign: "left",
-                                  border: "1px solid var(--btn-border)",
-                                  borderRadius: 8,
-                                  background: "var(--btn-bg)",
-                                  color: "var(--text)",
-                                  padding: "6px 8px",
-                                  cursor: "pointer",
-                                  fontSize: 11,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {doc.name}
-                              </button>
-                            ))
+                            (
+                              [
+                                ["章节", chapterDocs],
+                                ["大纲", outlineDocs],
+                              ] as const
+                            ).map(([label, list]) =>
+                              list.length === 0 ? null : (
+                                <div
+                                  key={label}
+                                  style={{
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: 6,
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      fontSize: 10,
+                                      color: "var(--text-sub)",
+                                      padding: "2px 2px 0",
+                                    }}
+                                  >
+                                    {label}（点选在右侧分屏打开）
+                                  </div>
+                                  {list.map((doc) => (
+                                    <button
+                                      key={doc.path}
+                                      type="button"
+                                      title={doc.name}
+                                      onClick={() => void openDocInReferenceSplit(doc)}
+                                      style={{
+                                        width: "100%",
+                                        minWidth: 0,
+                                        textAlign: "left",
+                                        border: `1px solid ${refFilePath === doc.path ? "var(--accent)" : "var(--btn-border)"}`,
+                                        borderRadius: 8,
+                                        background: "var(--btn-bg)",
+                                        color: "var(--text)",
+                                        padding: "6px 8px",
+                                        cursor: "pointer",
+                                        fontSize: 11,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {doc.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              ),
+                            )
                           )}
                         </div>
                       )}

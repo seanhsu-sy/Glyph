@@ -70,6 +70,7 @@ function App() {
             book={currentBook}
             onBack={() => setLibraryOverlayOpen(true)}
             onExitToLibrary={exitToLibrary}
+            onSwitchBook={openBook}
           />
           {libraryOverlayOpen ? (
             <div
