@@ -315,6 +315,10 @@ function buildLayoutTheme(fontFamily: string, fontSize: number, paddingX: number
 }
 
 /** 只替换新旧文本不同的那一段，尽量保持光标与撤销历史稳定 */
+function normalizeLineEndings(text: string) {
+  return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+}
+
 function minimalChange(oldText: string, newText: string) {
   let start = 0;
   const minLen = Math.min(oldText.length, newText.length);
@@ -385,12 +389,15 @@ export function MarkdownEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    if (content === lastEmittedRef.current) return;
+    // 编辑器内部统一用 \n 换行；Windows 文件的 \r\n 先统一，
+    // 否则会被当成内容变化，按差异写回时单独的 \r 会变成多余的空行
+    const next = normalizeLineEndings(content);
+    if (next === lastEmittedRef.current) return;
     const current = view.state.doc.toString();
-    lastEmittedRef.current = content;
-    if (current === content) return;
+    lastEmittedRef.current = next;
+    if (current === next) return;
     view.dispatch({
-      changes: minimalChange(current, content),
+      changes: minimalChange(current, next),
       annotations: ExternalChange.of(true),
     });
   }, [content]);

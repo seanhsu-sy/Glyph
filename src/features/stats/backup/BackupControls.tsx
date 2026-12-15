@@ -240,7 +240,7 @@ export function BackupControls() {
                 checked={!full}
                 onSelect={() => setFull(false)}
                 label="只备份书籍文件"
-                desc="只打包「文稿/GlyphBooks」文件夹，不含写作统计和伏笔批注。"
+                desc="只打包书库文件夹（GlyphBooks），不含写作统计和伏笔批注。"
               />
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button type="button" onClick={closeBackup} disabled={!closeBackup} style={buttonStyle}>
@@ -310,7 +310,7 @@ export function BackupControls() {
                 恢复后，书库会换成备份里的内容
                 {restore.info.kind === "full" ? "，写作统计、伏笔批注和设置也会换成备份时的状态" : ""}。
                 <br />
-                现在的书库不会被删除，会改名保存为「文稿/GlyphBooks-恢复前-时间」，需要时可以找回。
+                现在的书库不会被删除，会改名为「GlyphBooks-恢复前-时间」，保存在书库原来所在的文件夹里，需要时可以找回。
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button type="button" onClick={closeRestore} style={buttonStyle}>

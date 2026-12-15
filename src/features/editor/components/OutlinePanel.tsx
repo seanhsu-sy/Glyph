@@ -8,6 +8,11 @@ import {
 import { readFile, saveFileContent } from "../../../shared/lib/tauri";
 import type { DocumentItem } from "../../../shared/lib/tauri";
 
+const SAVE_SHORTCUT =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+    ? "⌘S"
+    : "Ctrl+S";
+
 const OUTLINE_FONT_KEY = "glyph_outline_font_px";
 const OUTLINE_FONT_MIN = 9;
 const OUTLINE_FONT_MAX = 18;
@@ -567,7 +572,7 @@ export function OutlinePanel({
         }}
       >
         {isLinked
-          ? "与主编辑区同步（⌘S 保存）"
+          ? `与主编辑区同步（${SAVE_SHORTCUT} 保存）`
           : saveState === "saving"
             ? "保存中…"
             : saveState === "saved"
