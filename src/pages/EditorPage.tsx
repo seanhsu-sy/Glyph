@@ -789,13 +789,51 @@ export function EditorPage({
     }, 0);
   }, [book.id, setFile, setDirty, setSaveStatus]);
 
+  /**
+   * 切换书籍或离开写作页前，立即保存还在等待自动保存（1 秒防抖）的内容，
+   * 避免主编辑区 / 参照分屏刚写的字丢失。
+   */
+  const flushPendingSaves = useCallback(() => {
+    const ed = useEditorStore.getState();
+    if (ed.filePath && ed.isDirty && !isVirtualUntitledPath(ed.filePath)) {
+      const fp = ed.filePath;
+      const text = ed.content;
+      void saveFileContent(fp, text)
+        .then(() => {
+          const t = useTabStore.getState().tabs.find((x) => x.filePath === fp);
+          if (t && t.content === text) {
+            updateTabContent(t.id, {
+              content: text,
+              isDirty: false,
+              fileName: t.fileName,
+              filePath: fp,
+            });
+          }
+        })
+        .catch((err) => console.error("切换前保存失败", err));
+    }
+    const ref = useReferencePaneStore.getState();
+    if (ref.filePath && ref.isDirty) {
+      void saveFileContent(ref.filePath, ref.content).catch((err) =>
+        console.error("参照分屏切换前保存失败", err),
+      );
+    }
+  }, [updateTabContent]);
+
+  const flushPendingSavesRef = useRef(flushPendingSaves);
+  flushPendingSavesRef.current = flushPendingSaves;
+  useEffect(() => {
+    return () => flushPendingSavesRef.current();
+  }, []);
+
   const prevBookIdRef = useRef(book.id);
   useEffect(() => {
     if (prevBookIdRef.current === book.id) return;
     prevBookIdRef.current = book.id;
+    flushPendingSaves();
     clearReferencePane();
     syncEditorFromBookTab();
-  }, [book.id, clearReferencePane, syncEditorFromBookTab]);
+  }, [book.id, clearReferencePane, syncEditorFromBookTab, flushPendingSaves]);
 
   /**
    * 未命名文稿只用于「本书还没有章节」的情况：
