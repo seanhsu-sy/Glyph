@@ -29,12 +29,43 @@ fn ensure_md_extension(name: &str) -> String {
     }
 }
 
-fn is_cjk(c: char) -> bool {
-    ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c)
+fn is_han(code: u32) -> bool {
+    (0x4E00..=0x9FFF).contains(&code)
+        || (0x3400..=0x4DBF).contains(&code)
+        || (0x20000..=0x2EBEF).contains(&code)
+        || (0x30000..=0x323AF).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0x2F800..=0x2FA1F).contains(&code)
+        || code == 0x3007
 }
 
-/// 与前端 `shared/lib/wordCount.ts` 一致：汉字/数字各计 1，英文按单词计。
-fn count_words(text: &str) -> usize {
+fn is_digit(code: u32) -> bool {
+    (0x30..=0x39).contains(&code) || (0xFF10..=0xFF19).contains(&code)
+}
+
+fn is_latin_letter(code: u32) -> bool {
+    (0x41..=0x5A).contains(&code)
+        || (0x61..=0x7A).contains(&code)
+        || (0xFF21..=0xFF3A).contains(&code)
+        || (0xFF41..=0xFF5A).contains(&code)
+}
+
+fn is_cjk_punct(code: u32) -> bool {
+    ((0x3001..=0x303F).contains(&code) && code != 0x3007)
+        || (0xFF01..=0xFF0F).contains(&code)
+        || (0xFF1A..=0xFF20).contains(&code)
+        || (0xFF3B..=0xFF40).contains(&code)
+        || (0xFF5B..=0xFF65).contains(&code)
+        || (0x2010..=0x2027).contains(&code)
+        || (0x2030..=0x205E).contains(&code)
+        || (0xFE10..=0xFE19).contains(&code)
+        || (0xFE30..=0xFE4F).contains(&code)
+        || code == 0x00B7
+}
+
+/// 与前端 `shared/lib/wordCount.ts` 一致：
+/// 汉字、中文/全角标点、数字各计 1；英文按单词计；半角符号与空白不计。
+pub(crate) fn count_words(text: &str) -> usize {
     if text.trim().is_empty() {
         return 0;
     }
@@ -43,23 +74,40 @@ fn count_words(text: &str) -> usize {
     let mut in_latin_word = false;
 
     for c in text.chars() {
-        if is_cjk(c) {
-            count += 1;
-            in_latin_word = false;
-        } else if c.is_ascii_digit() {
-            count += 1;
-            in_latin_word = false;
-        } else if c.is_ascii_alphabetic() {
+        let code = c as u32;
+        if is_latin_letter(code) {
             if !in_latin_word {
                 count += 1;
                 in_latin_word = true;
             }
-        } else {
-            in_latin_word = false;
+            continue;
+        }
+        in_latin_word = false;
+        if is_han(code) || is_digit(code) || is_cjk_punct(code) {
+            count += 1;
         }
     }
 
     count
+}
+
+#[cfg(test)]
+mod word_count_tests {
+    use super::count_words;
+
+    #[test]
+    fn counts_by_unified_rules() {
+        assert_eq!(count_words(""), 0);
+        assert_eq!(count_words("你好，世界。"), 6);
+        assert_eq!(count_words("“你好”……——"), 8);
+        assert_eq!(count_words("2024年"), 5);
+        assert_eq!(count_words("２０２４"), 4);
+        assert_eq!(count_words("Hello world, 你好"), 4);
+        assert_eq!(count_words("# 标题\n\n- **加粗** > 引用"), 6);
+        assert_eq!(count_words("𠀀𪚥"), 2);
+        assert_eq!(count_words("约翰·史密斯"), 6);
+        assert_eq!(count_words("Ｈｅｌｌｏ"), 1);
+    }
 }
 
 fn get_kind_and_display_name(path: &Path) -> (String, String) {
@@ -94,8 +142,13 @@ fn build_document_item(path: &Path) -> Result<DocumentItem, String> {
 
 /// Sum of per-document word counts (same algorithm as `list_documents`), i.e. current net text volume.
 pub fn sum_word_count_for_book_path(book_path: String) -> Result<i64, String> {
+    // 书籍总字数只统计正文章节，不含大纲
     let docs = list_documents(book_path)?;
-    Ok(docs.iter().map(|d| d.word_count as i64).sum())
+    Ok(docs
+        .iter()
+        .filter(|d| d.kind == "chapter")
+        .map(|d| d.word_count as i64)
+        .sum())
 }
 
 pub fn list_documents(book_path: String) -> Result<Vec<DocumentItem>, String> {
