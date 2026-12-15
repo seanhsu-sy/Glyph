@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 export type Tab = {
   id: string;
+  bookId: string;
   filePath: string;
   fileName: string;
   content: string;
@@ -10,16 +11,22 @@ export type Tab = {
 
 type TabStore = {
   tabs: Tab[];
-  activeTabId: string | null;
+  activeTabIdByBook: Record<string, string | null>;
 
-  openTab: (payload: {
-    filePath: string;
-    fileName: string;
-    content: string;
-  }) => void;
+  getActiveTabId: (bookId: string) => string | null;
+  getBookTabs: (bookId: string) => Tab[];
 
-  closeTab: (tabId: string) => void;
-  setActiveTab: (tabId: string) => void;
+  openTab: (
+    bookId: string,
+    payload: {
+      filePath: string;
+      fileName: string;
+      content: string;
+    },
+  ) => void;
+
+  closeTab: (bookId: string, tabId: string) => void;
+  setActiveTab: (bookId: string, tabId: string) => void;
 
   updateTabContent: (
     tabId: string,
@@ -40,23 +47,30 @@ type TabStore = {
   ) => void;
 
   removeTabByPath: (filePath: string) => void;
-
-  clearTabs: () => void;
 };
 
 export const useTabStore = create<TabStore>((set, get) => ({
   tabs: [],
-  activeTabId: null,
+  activeTabIdByBook: {},
 
-  openTab: ({ filePath, fileName, content }) => {
-    const { tabs } = get();
+  getActiveTabId: (bookId) => get().activeTabIdByBook[bookId] ?? null,
 
-    const existing = tabs.find((t) => t.filePath === filePath);
+  getBookTabs: (bookId) => get().tabs.filter((t) => t.bookId === bookId),
+
+  openTab: (bookId, { filePath, fileName, content }) => {
+    const { tabs, activeTabIdByBook } = get();
+
+    const existing = tabs.find(
+      (t) => t.bookId === bookId && t.filePath === filePath,
+    );
     if (existing) {
       set({
-        activeTabId: existing.id,
+        activeTabIdByBook: {
+          ...activeTabIdByBook,
+          [bookId]: existing.id,
+        },
         tabs: tabs.map((t) =>
-          t.filePath === filePath
+          t.id === existing.id
             ? {
                 ...t,
                 fileName,
@@ -76,40 +90,53 @@ export const useTabStore = create<TabStore>((set, get) => ({
         ...tabs,
         {
           id,
+          bookId,
           filePath,
           fileName,
           content,
           isDirty: false,
         },
       ],
-      activeTabId: id,
+      activeTabIdByBook: {
+        ...activeTabIdByBook,
+        [bookId]: id,
+      },
     });
   },
 
-  closeTab: (tabId) => {
-    const { tabs, activeTabId } = get();
-    const closingIndex = tabs.findIndex((t) => t.id === tabId);
+  closeTab: (bookId, tabId) => {
+    const { tabs, activeTabIdByBook } = get();
+    const bookTabs = tabs.filter((t) => t.bookId === bookId);
+    const closingIndex = bookTabs.findIndex((t) => t.id === tabId);
     const nextTabs = tabs.filter((t) => t.id !== tabId);
+    const nextBookTabs = nextTabs.filter((t) => t.bookId === bookId);
 
-    let nextActive = activeTabId;
+    let nextActive = activeTabIdByBook[bookId] ?? null;
 
-    if (activeTabId === tabId) {
+    if (nextActive === tabId) {
       const fallback =
-        nextTabs[closingIndex] ??
-        nextTabs[closingIndex - 1] ??
+        nextBookTabs[closingIndex] ??
+        nextBookTabs[closingIndex - 1] ??
         null;
-
       nextActive = fallback ? fallback.id : null;
     }
 
     set({
       tabs: nextTabs,
-      activeTabId: nextActive,
+      activeTabIdByBook: {
+        ...activeTabIdByBook,
+        [bookId]: nextActive,
+      },
     });
   },
 
-  setActiveTab: (tabId) => {
-    set({ activeTabId: tabId });
+  setActiveTab: (bookId, tabId) => {
+    set((state) => ({
+      activeTabIdByBook: {
+        ...state.activeTabIdByBook,
+        [bookId]: tabId,
+      },
+    }));
   },
 
   updateTabContent: (tabId, payload) => {
@@ -143,33 +170,32 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   removeTabByPath: (filePath) => {
-    const { tabs, activeTabId } = get();
+    const { tabs, activeTabIdByBook } = get();
     const removing = tabs.find((t) => t.filePath === filePath);
     if (!removing) return;
 
-    const removingIndex = tabs.findIndex((t) => t.filePath === filePath);
+    const bookId = removing.bookId;
+    const bookTabs = tabs.filter((t) => t.bookId === bookId);
+    const removingIndex = bookTabs.findIndex((t) => t.filePath === filePath);
     const nextTabs = tabs.filter((t) => t.filePath !== filePath);
+    const nextBookTabs = nextTabs.filter((t) => t.bookId === bookId);
 
-    let nextActive = activeTabId;
+    let nextActive = activeTabIdByBook[bookId] ?? null;
 
-    if (activeTabId === removing.id) {
+    if (nextActive === removing.id) {
       const fallback =
-        nextTabs[removingIndex] ??
-        nextTabs[removingIndex - 1] ??
+        nextBookTabs[removingIndex] ??
+        nextBookTabs[removingIndex - 1] ??
         null;
       nextActive = fallback ? fallback.id : null;
     }
 
     set({
       tabs: nextTabs,
-      activeTabId: nextActive,
-    });
-  },
-
-  clearTabs: () => {
-    set({
-      tabs: [],
-      activeTabId: null,
+      activeTabIdByBook: {
+        ...activeTabIdByBook,
+        [bookId]: nextActive,
+      },
     });
   },
 }));

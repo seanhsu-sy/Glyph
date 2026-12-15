@@ -56,9 +56,10 @@ export function useFileActions() {
       setDirty(false);
       setSaveStatus("saved");
 
-      const { activeTabId, updateTabContent } = useTabStore.getState();
-      if (activeTabId) {
-        updateTabContent(activeTabId, {
+      const { tabs, updateTabContent } = useTabStore.getState();
+      const tab = tabs.find((t) => t.filePath === filePath);
+      if (tab) {
+        updateTabContent(tab.id, {
           content,
           isDirty: false,
           fileName: nextName,
@@ -90,9 +91,10 @@ export function useFileActions() {
           });
           setDirty(false);
           setSaveStatus("saved");
-          const { activeTabId, updateTabContent } = useTabStore.getState();
-          if (activeTabId) {
-            updateTabContent(activeTabId, {
+          const { tabs, updateTabContent } = useTabStore.getState();
+          const tab = tabs.find((t) => t.filePath === filePath);
+          if (tab) {
+            updateTabContent(tab.id, {
               content,
               isDirty: false,
               fileName: nextName,

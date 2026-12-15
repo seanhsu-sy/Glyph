@@ -9,6 +9,7 @@ import {
 
 import { useEditorStore } from "../app/store/editorStore";
 import { useReferencePaneStore } from "../app/store/referencePaneStore";
+import { useShallow } from "zustand/react/shallow";
 import { useTabStore } from "../app/store/tabStore";
 import {
   getMarkdownEditorHandle,
@@ -48,11 +49,6 @@ import {
   upsertAssociation,
   type AssociationRecord,
 } from "../shared/lib/associations";
-import {
-  DEFAULT_WELCOME_MARKDOWN,
-  hasGlobalWelcomeBeenShown,
-  markGlobalWelcomeShown,
-} from "../shared/lib/welcomeContent";
 import { ChapterLibraryPanel } from "../features/library/components/ChapterLibraryPanel";
 import type { ChapterLibraryPanelHandle } from "../features/library/components/ChapterLibraryPanel";
 import { OutlineDocList } from "../features/library/components/OutlineDocList";
@@ -61,11 +57,7 @@ import { resolveWritingTarget } from "../shared/lib/writingTarget";
 import { isPathInBook } from "../shared/lib/bookPath";
 import { useStableAnchors } from "../shared/lib/stableAnchors";
 import { countWords } from "../shared/lib/wordCount";
-import {
-  getPendingInitialUntitledKey,
-  isVirtualUntitledPath,
-  virtualUntitledPath,
-} from "../shared/lib/virtualDocument";
+import { isVirtualUntitledPath } from "../shared/lib/virtualDocument";
 
 type EditorPageProps = {
   book: Book;
@@ -151,10 +143,13 @@ function formatMinutes(ms: number) {
 
 const SIDE_PANEL_WIDTH_KEY = "glyph_editor_side_panel_width_px";
 const REFERENCE_SPLIT_WIDTH_KEY = "glyph_editor_reference_split_width_px";
+const LIBRARY_PANEL_WIDTH_KEY = "glyph_editor_library_panel_width_px";
 const MIN_EDITOR_SPLIT_W = 200;
 const MIN_SIDE_W = 200;
+const MIN_LIBRARY_W = 220;
 const DEFAULT_SIDE_W = 320;
 const DEFAULT_REF_SPLIT_W = 400;
+const DEFAULT_LIBRARY_W = 280;
 const SPLIT_DIVIDER_W = 6;
 
 function fileNameFromDiskPath(path: string): string {
@@ -186,15 +181,16 @@ export function EditorPage({
   const closeToolRail = useEditorStore((s) => s.closeToolRail);
   const closeSidePanel = useEditorStore((s) => s.closeSidePanel);
 
-  const tabs = useTabStore((s) => s.tabs);
-  const activeTabId = useTabStore((s) => s.activeTabId);
+  const bookTabs = useTabStore(
+    useShallow((s) => s.tabs.filter((t) => t.bookId === book.id)),
+  );
+  const activeTabId = useTabStore((s) => s.getActiveTabId(book.id));
   const openTab = useTabStore((s) => s.openTab);
   const setActiveTab = useTabStore((s) => s.setActiveTab);
   const closeTab = useTabStore((s) => s.closeTab);
   const updateTabContent = useTabStore((s) => s.updateTabContent);
   const renameTabByPath = useTabStore((s) => s.renameTabByPath);
   const removeTabByPath = useTabStore((s) => s.removeTabByPath);
-  const clearTabs = useTabStore((s) => s.clearTabs);
 
   const foreshadowRecords = useForeshadowingStore((s) => s.records);
   const loadForeshadowBook = useForeshadowingStore((s) => s.loadBook);
@@ -250,6 +246,12 @@ export function EditorPage({
   const [createDocSubmitting, setCreateDocSubmitting] = useState(false);
 
   const [libraryOpen, setLibraryOpen] = useState(true);
+  const [libraryPanelWidthPx, setLibraryPanelWidthPx] = useState(() => {
+    const saved = localStorage.getItem(LIBRARY_PANEL_WIDTH_KEY);
+    const n = saved ? Number(saved) : NaN;
+    if (Number.isFinite(n) && n >= MIN_LIBRARY_W) return Math.round(n);
+    return DEFAULT_LIBRARY_W;
+  });
   const [deletingDocPath, setDeletingDocPath] = useState<string | null>(null);
   const [confirmingDocPath, setConfirmingDocPath] = useState<string | null>(
     null,
@@ -298,7 +300,10 @@ export function EditorPage({
   const rowContainerRef = useRef<HTMLDivElement>(null);
   const editorSplitRef = useRef<HTMLDivElement>(null);
   const draggingSplitRef = useRef(false);
+  const draggingLibraryRef = useRef(false);
   const draggingRefSplitRef = useRef(false);
+  const libraryDragRafRef = useRef<number | null>(null);
+  const libraryPendingWRef = useRef<number | null>(null);
   const sidePanelDragRafRef = useRef<number | null>(null);
   const refSplitDragRafRef = useRef<number | null>(null);
   const sidePanelPendingWRef = useRef<number | null>(null);
@@ -332,10 +337,14 @@ export function EditorPage({
     docsRef.current = docs;
   }, [docs]);
 
-  const tabsRef = useRef(tabs);
+  const tabsRef = useRef(bookTabs);
   useLayoutEffect(() => {
-    tabsRef.current = tabs;
-  }, [tabs]);
+    tabsRef.current = bookTabs;
+  }, [bookTabs]);
+
+  useEffect(() => {
+    localStorage.setItem(LIBRARY_PANEL_WIDTH_KEY, String(libraryPanelWidthPx));
+  }, [libraryPanelWidthPx]);
 
   useEffect(() => {
     localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(sidePanelWidthPx));
@@ -371,6 +380,10 @@ export function EditorPage({
   }, [refFilePath]);
 
   useEffect(() => {
+    const flushLibraryWidth = () => {
+      const w = libraryPendingWRef.current;
+      if (w !== null) setLibraryPanelWidthPx(w);
+    };
     const flushSidePanelWidth = () => {
       const w = sidePanelPendingWRef.current;
       if (w !== null) setSidePanelWidthPx(w);
@@ -380,6 +393,21 @@ export function EditorPage({
       if (w !== null) setReferenceSplitWidthPx(w);
     };
     const onMove = (e: PointerEvent) => {
+      if (draggingLibraryRef.current && rowContainerRef.current) {
+        const rect = rowContainerRef.current.getBoundingClientRect();
+        const maxW = Math.max(
+          MIN_LIBRARY_W,
+          rect.width - MIN_EDITOR_SPLIT_W - SPLIT_DIVIDER_W * 2,
+        );
+        const raw = e.clientX - rect.left;
+        const clamped = Math.min(Math.max(MIN_LIBRARY_W, raw), maxW);
+        libraryPendingWRef.current = clamped;
+        if (libraryDragRafRef.current !== null) return;
+        libraryDragRafRef.current = requestAnimationFrame(() => {
+          libraryDragRafRef.current = null;
+          flushLibraryWidth();
+        });
+      }
       if (draggingSplitRef.current && rowContainerRef.current) {
         const rect = rowContainerRef.current.getBoundingClientRect();
         const maxW = Math.max(
@@ -412,8 +440,13 @@ export function EditorPage({
       }
     };
     const onUp = () => {
+      draggingLibraryRef.current = false;
       draggingSplitRef.current = false;
       draggingRefSplitRef.current = false;
+      if (libraryDragRafRef.current !== null) {
+        cancelAnimationFrame(libraryDragRafRef.current);
+        libraryDragRafRef.current = null;
+      }
       if (sidePanelDragRafRef.current !== null) {
         cancelAnimationFrame(sidePanelDragRafRef.current);
         sidePanelDragRafRef.current = null;
@@ -422,8 +455,10 @@ export function EditorPage({
         cancelAnimationFrame(refSplitDragRafRef.current);
         refSplitDragRafRef.current = null;
       }
+      flushLibraryWidth();
       flushSidePanelWidth();
       flushRefSplitWidth();
+      libraryPendingWRef.current = null;
       sidePanelPendingWRef.current = null;
       refSplitPendingWRef.current = null;
     };
@@ -613,7 +648,7 @@ export function EditorPage({
       try {
         const fileContent = await readFile(doc.path);
 
-        openTab({
+        openTab(book.id, {
           filePath: doc.path,
           fileName: doc.name,
           content: fileContent,
@@ -630,7 +665,7 @@ export function EditorPage({
         console.error(err);
       }
     },
-    [openTab, setFile, setDirty, setSaveStatus],
+    [book.id, openTab, setFile, setDirty, setSaveStatus],
   );
 
   useEffect(() => {
@@ -649,31 +684,44 @@ export function EditorPage({
   }, [onExitToLibrary]);
 
 
+  const syncEditorFromBookTab = useCallback(() => {
+    syncingFromTabRef.current = true;
+    const tabId = useTabStore.getState().getActiveTabId(book.id);
+    const tab =
+      useTabStore.getState().tabs.find((item) => item.id === tabId) ?? null;
+
+    if (!tab) {
+      setFile({
+        filePath: null,
+        fileName: "",
+        content: "",
+      });
+      setDirty(false);
+      setSaveStatus("idle");
+    } else {
+      setFile(
+        {
+          filePath: tab.filePath,
+          fileName: tab.fileName,
+          content: tab.content,
+        },
+        { isDirty: tab.isDirty },
+      );
+      setSaveStatus(tab.isDirty ? "unsaved" : "saved");
+    }
+
+    window.setTimeout(() => {
+      syncingFromTabRef.current = false;
+    }, 0);
+  }, [book.id, setFile, setDirty, setSaveStatus]);
+
   const prevBookIdRef = useRef(book.id);
   useEffect(() => {
     if (prevBookIdRef.current === book.id) return;
     prevBookIdRef.current = book.id;
     clearReferencePane();
-    clearTabs();
-    syncingFromTabRef.current = true;
-    setFile({
-      filePath: null,
-      fileName: "Untitled.md",
-      content: "",
-    });
-    setDirty(false);
-    setSaveStatus("idle");
-    window.setTimeout(() => {
-      syncingFromTabRef.current = false;
-    }, 0);
-  }, [
-    book.id,
-    clearReferencePane,
-    clearTabs,
-    setFile,
-    setDirty,
-    setSaveStatus,
-  ]);
+    syncEditorFromBookTab();
+  }, [book.id, clearReferencePane, syncEditorFromBookTab]);
 
   useEffect(() => {
     setBookFolderPath(book.folderPath);
@@ -687,39 +735,6 @@ export function EditorPage({
   useEffect(() => {
     void loadForeshadowBook(book.folderPath);
   }, [book.folderPath, loadForeshadowBook]);
-
-  useEffect(() => {
-    return () => {
-      clearTabs();
-    };
-  }, [clearTabs]);
-
-  useEffect(() => {
-    const vpath = virtualUntitledPath(book.id);
-    if (tabs.some((t) => t.filePath === vpath)) return;
-    if (tabs.length > 0) return;
-    const pendingKey = getPendingInitialUntitledKey(book.id);
-    if (localStorage.getItem(pendingKey) !== "1") return;
-
-    if (docsLoading) return;
-
-    if (chapterDocs.length > 0) {
-      localStorage.removeItem(pendingKey);
-      return;
-    }
-
-    localStorage.removeItem(pendingKey);
-    const showWelcome = !hasGlobalWelcomeBeenShown();
-    const welcomeContent = showWelcome ? DEFAULT_WELCOME_MARKDOWN : "";
-    openTab({
-      filePath: vpath,
-      fileName: "Untitled.md",
-      content: welcomeContent,
-    });
-    if (showWelcome) {
-      markGlobalWelcomeShown();
-    }
-  }, [book.id, tabs, openTab, docsLoading, chapterDocs.length]);
 
   useEffect(() => {
     const prev = prevFilePathForMigrateRef.current;
@@ -923,7 +938,7 @@ export function EditorPage({
     if (!tab) {
       setFile({
         filePath: null,
-        fileName: "Untitled.md",
+        fileName: "",
         content: "",
       });
       setDirty(false);
@@ -1322,9 +1337,8 @@ export function EditorPage({
     openSidePanel("outline");
   };
 
-  const openChapterInReferenceSplit = useCallback(
+  const openDocInReferenceSplit = useCallback(
     async (doc: DocumentItem) => {
-      if (doc.kind !== "chapter") return;
       try {
         const text = await readFile(doc.path);
         setReferenceFile({
@@ -1479,6 +1493,23 @@ export function EditorPage({
               gap: 8,
             }}
           >
+            <button
+              type="button"
+              onClick={onBack}
+              title="切换书籍（书库浮层）"
+              style={{
+                border: "1px solid var(--btn-border)",
+                borderRadius: 8,
+                background: "var(--btn-bg)",
+                color: "var(--text)",
+                padding: "5px 8px",
+                cursor: "pointer",
+                fontSize: 11,
+              }}
+            >
+              书库
+            </button>
+
             <button
               type="button"
               onClick={handleBackRequest}
@@ -1723,32 +1754,35 @@ export function EditorPage({
               ≡
             </button>
           ) : null}
-          {tabs.map((tab) => {
+          {bookTabs.map((tab) => {
             const tabActive = tab.id === activeTabId;
 
             return (
               <div
                 key={tab.id}
                 onClick={() => {
-                  setActiveTab(tab.id);
+                  setActiveTab(book.id, tab.id);
                 }}
-                title="切换文档"
+                title={tab.fileName}
                 style={{
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
                   minWidth: 0,
-                  maxWidth: 180,
+                  maxWidth: 220,
                   padding: "4px 8px",
                   borderRadius: 8,
                   border: "1px solid var(--btn-border)",
                   background: tabActive ? "rgba(59,130,246,0.12)" : "var(--btn-bg)",
                   cursor: "pointer",
-                  flexShrink: 0,
+                  flexShrink: 1,
                 }}
               >
                 <span
+                  title={tab.fileName}
                   style={{
+                    flex: 1,
+                    minWidth: 0,
                     fontSize: 11,
                     color: "var(--text)",
                     whiteSpace: "nowrap",
@@ -1765,7 +1799,7 @@ export function EditorPage({
                   draggable={false}
                   onClick={(e) => {
                     e.stopPropagation();
-                    closeTab(tab.id);
+                    closeTab(book.id, tab.id);
                   }}
                   style={{
                     width: 16,
@@ -2609,7 +2643,7 @@ export function EditorPage({
                                 key={doc.path}
                                 type="button"
                                 title={doc.name}
-                                onClick={() => void openChapterInReferenceSplit(doc)}
+                                onClick={() => void openDocInReferenceSplit(doc)}
                                 style={{
                                   width: "100%",
                                   minWidth: 0,

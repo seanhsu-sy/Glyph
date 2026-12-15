@@ -23,6 +23,8 @@ type Session = {
   lastTime: number;
   startWordCount: number;
   lastWordCount: number;
+  /** 文档字数基线尚未稳定（避免打开文件时 0→N 误计为今日增量） */
+  settling: boolean;
 };
 
 const IDLE_THRESHOLD = 30_000;
@@ -61,34 +63,47 @@ function todayStr() {
   return `${y}-${m}-${d}`;
 }
 
-function touchSession(
+function resetSession(
   sessionsRef: { current: Record<string, Session> },
   docPath: string,
   wordCount: number,
   now: number,
-  flushSession: (docPath: string) => Promise<void>,
 ) {
-  const session = sessionsRef.current[docPath];
+  sessionsRef.current[docPath] = {
+    startTime: now,
+    lastTime: now,
+    startWordCount: wordCount,
+    lastWordCount: wordCount,
+    settling: true,
+  };
+}
 
+function touchSessionWordCount(
+  sessionsRef: { current: Record<string, Session> },
+  docPath: string,
+  wordCount: number,
+  now: number,
+) {
+  let session = sessionsRef.current[docPath];
   if (!session) {
-    sessionsRef.current[docPath] = {
-      startTime: now,
-      lastTime: now,
-      startWordCount: wordCount,
-      lastWordCount: wordCount,
-    };
+    resetSession(sessionsRef, docPath, wordCount, now);
+    session = sessionsRef.current[docPath];
+  }
+
+  if (session.settling) {
+    session.startWordCount = wordCount;
+    session.lastWordCount = wordCount;
+    session.settling = false;
+    session.lastTime = now;
     return;
   }
 
   if (now - session.lastTime > IDLE_THRESHOLD) {
-    void flushSession(docPath);
-
-    sessionsRef.current[docPath] = {
-      startTime: now,
-      lastTime: now,
-      startWordCount: wordCount,
-      lastWordCount: wordCount,
-    };
+    session.startTime = now;
+    session.startWordCount = wordCount;
+    session.lastWordCount = wordCount;
+    session.settling = false;
+    session.lastTime = now;
     return;
   }
 
@@ -108,11 +123,9 @@ export function useWritingTracker({
 } {
   const today = useWritingStatsStore((s) => s.today);
   const sessionsRef = useRef<Record<string, Session>>({});
-  const prevRef = useRef({
-    filePath,
-    wordCount,
-    referenceFilePath,
-    referenceWordCount,
+  const prevPathsRef = useRef({
+    filePath: null as string | null,
+    referenceFilePath: null as string | null,
   });
 
   const setTodaySummary = useWritingStatsStore((s) => s.setTodaySummary);
@@ -147,7 +160,7 @@ export function useWritingTracker({
     const duration = session.lastTime - session.startTime;
     const wordDelta = session.lastWordCount - session.startWordCount;
 
-    if (duration < MIN_DURATION || wordDelta === 0) {
+    if (duration < MIN_DURATION || wordDelta === 0 || session.settling) {
       delete sessionsRef.current[docPath];
       return;
     }
@@ -182,39 +195,49 @@ export function useWritingTracker({
   }, [refreshTodaySummary]);
 
   useEffect(() => {
-    const prev = prevRef.current;
+    const prev = prevPathsRef.current;
+    const now = Date.now();
 
     if (prev.filePath && prev.filePath !== filePath) {
       void flushSession(prev.filePath);
+      delete sessionsRef.current[prev.filePath];
     }
     if (
       prev.referenceFilePath &&
       prev.referenceFilePath !== referenceFilePath
     ) {
       void flushSession(prev.referenceFilePath);
+      delete sessionsRef.current[prev.referenceFilePath];
     }
 
-    prevRef.current = {
+    if (filePath && filePath !== prev.filePath) {
+      resetSession(sessionsRef, filePath, wordCount, now);
+    }
+    if (
+      referenceFilePath &&
+      referenceFilePath !== prev.referenceFilePath
+    ) {
+      resetSession(sessionsRef, referenceFilePath, referenceWordCount, now);
+    }
+
+    prevPathsRef.current = {
       filePath,
-      wordCount,
       referenceFilePath,
-      referenceWordCount,
     };
-  }, [filePath, wordCount, referenceFilePath, referenceWordCount]);
+  }, [filePath, referenceFilePath, wordCount, referenceWordCount]);
 
   useEffect(() => {
     const now = Date.now();
 
     if (filePath) {
-      touchSession(sessionsRef, filePath, wordCount, now, flushSession);
+      touchSessionWordCount(sessionsRef, filePath, wordCount, now);
     }
     if (referenceFilePath) {
-      touchSession(
+      touchSessionWordCount(
         sessionsRef,
         referenceFilePath,
         referenceWordCount,
         now,
-        flushSession,
       );
     }
   }, [filePath, wordCount, referenceFilePath, referenceWordCount]);
@@ -230,7 +253,7 @@ export function useWritingTracker({
 
       if (filePath && sessionInBookScope(filePath, bookId)) {
         const s = sessionsRef.current[filePath];
-        if (s) {
+        if (s && !s.settling) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
           durationMs = Math.max(durationMs, Date.now() - s.startTime);
         }
@@ -240,7 +263,7 @@ export function useWritingTracker({
         sessionInBookScope(referenceFilePath, bookId)
       ) {
         const s = sessionsRef.current[referenceFilePath];
-        if (s) {
+        if (s && !s.settling) {
           words += Math.max(0, s.lastWordCount - s.startWordCount);
           durationMs = Math.max(durationMs, Date.now() - s.startTime);
         }
@@ -262,7 +285,8 @@ export function useWritingTracker({
   }, []);
 
   const displayWords = (today?.totalWords ?? 0) + liveExtra.words;
-  const displayDurationMs = (today?.totalDurationMs ?? 0) + liveExtra.durationMs;
+  const displayDurationMs =
+    (today?.totalDurationMs ?? 0) + liveExtra.durationMs;
 
   return { displayWords, displayDurationMs };
 }
