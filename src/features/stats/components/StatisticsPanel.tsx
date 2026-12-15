@@ -600,23 +600,6 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setPosterOpen(true)}
-            title="按时间、书籍和数据类型生成一张正方形 PNG 图片"
-            style={{
-              padding: "8px 14px",
-              border: "1px solid var(--accent)",
-              borderRadius: 10,
-              background: "var(--accent-soft)",
-              color: "var(--text)",
-              cursor: "pointer",
-              fontSize: 12,
-            }}
-          >
-            导出图片
-          </button>
-
           <div
             style={{
               fontSize: 11,
@@ -1494,6 +1477,25 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
           ))}
         </div>
       </section>
+
+      <div style={{ display: "flex", justifyContent: "flex-start" }}>
+        <button
+          type="button"
+          onClick={() => setPosterOpen(true)}
+          title="按时间、分组、书籍和数据类型生成一张正方形 PNG 报告图片"
+          style={{
+            border: "1px solid var(--btn-border)",
+            borderRadius: 8,
+            background: "var(--btn-bg)",
+            color: "var(--text)",
+            padding: "6px 12px",
+            cursor: "pointer",
+            fontSize: 11,
+          }}
+        >
+          生成报告
+        </button>
+      </div>
     </div>
   );
 }
