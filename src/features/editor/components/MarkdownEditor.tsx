@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import CodeMirror from "@uiw/react-codemirror";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import CodeMirror, { ExternalChange } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { Compartment, EditorSelection, Facet, StateField } from "@codemirror/state";
 import {
@@ -27,6 +27,11 @@ import { playTypewriterClick } from "../../typewriter/webAudio";
 import type { AssocAnchor } from "../../../shared/lib/associations";
 import type { ForeshadowAnchor } from "../../foreshadowing/types";
 import { setMarkdownPaneHandle } from "../editorPaneRegistry";
+import {
+  getEditorViewState,
+  saveEditorViewState,
+} from "../../../shared/lib/editorViewState";
+import { countWords } from "../../../shared/lib/wordCount";
 import { extractTags, useEditorActions } from "../hooks/useEditorActions";
 import type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
 
@@ -204,7 +209,7 @@ const selectionCountPlugin = ViewPlugin.fromClass(
         return;
       }
       const text = view.state.doc.sliceString(sel.from, sel.to);
-      const n = text.length;
+      const n = countWords(text);
       this.dom.textContent = `${n} 字`;
 
       const coords =
@@ -285,6 +290,49 @@ const foreshadowField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+/**
+ * 字体、字号、行高与留白交给 CodeMirror 主题管理：
+ * 变化时 CodeMirror 会重新测量文字位置，避免点击/拖选位置与实际文字错位。
+ */
+function buildLayoutTheme(fontFamily: string, fontSize: number, paddingX: number) {
+  return EditorView.theme({
+    "&": {
+      fontFamily,
+      fontSize: `${fontSize}px`,
+    },
+    ".cm-scroller": {
+      fontFamily,
+      lineHeight: "1.8",
+    },
+    ".cm-content": {
+      fontFamily,
+      fontSize: `${fontSize}px`,
+      lineHeight: "1.8",
+      padding: `20px ${paddingX}px 48px`,
+    },
+  });
+}
+
+/** 只替换新旧文本不同的那一段，尽量保持光标与撤销历史稳定 */
+function minimalChange(oldText: string, newText: string) {
+  let start = 0;
+  const minLen = Math.min(oldText.length, newText.length);
+  while (start < minLen && oldText.charCodeAt(start) === newText.charCodeAt(start)) {
+    start += 1;
+  }
+  let endOld = oldText.length;
+  let endNew = newText.length;
+  while (
+    endOld > start &&
+    endNew > start &&
+    oldText.charCodeAt(endOld - 1) === newText.charCodeAt(endNew - 1)
+  ) {
+    endOld -= 1;
+    endNew -= 1;
+  }
+  return { from: start, to: endOld, insert: newText.slice(start, endNew) };
+}
+
 type MarkdownEditorProps = {
   associationAnchors?: AssocAnchor[];
   foreshadowAnchors?: ForeshadowAnchor[];
@@ -316,31 +364,63 @@ export function MarkdownEditor({
   const associationCompartmentRef = useRef(new Compartment());
   const foreshadowCompartmentRef = useRef(new Compartment());
 
-  const [cmValue, setCmValue] = useState(content);
-  const lastSyncedPathRef = useRef(activeFilePath);
-  const skipStoreSyncRef = useRef(false);
+  const paddingX = useEditorStore((s) => s.editorPaddingX);
+  const layoutCompartmentRef = useRef(new Compartment());
+  const layoutRef = useRef({ fontFamily, fontSize, paddingX });
+  layoutRef.current = { fontFamily, fontSize, paddingX };
+
+  const activePathRef = useRef(activeFilePath);
+  activePathRef.current = activeFilePath;
+
+  /**
+   * 编辑器为「非受控」：CodeMirror 自己持有正文，React 不再每次输入后回填内容
+   * （回填旧内容会吞掉输入法刚提交的字符，例如 Windows 上标点需要按两次）。
+   * 只在切换文档时给出初始内容；外部修改（如侧栏大纲编辑同一文件）按差异写回。
+   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const initialDoc = useMemo(() => content, [activeFilePath]);
+  const lastEmittedRef = useRef(content);
 
   useEffect(() => {
-    if (skipStoreSyncRef.current) {
-      skipStoreSyncRef.current = false;
-      return;
-    }
-    if (lastSyncedPathRef.current !== activeFilePath) {
-      lastSyncedPathRef.current = activeFilePath;
-      setCmValue(content);
-      return;
-    }
     const view = viewRef.current;
-    if (view && view.state.doc.toString() === content) {
-      return;
-    }
-    setCmValue(content);
-  }, [activeFilePath, content]);
+    if (!view) return;
+    if (content === lastEmittedRef.current) return;
+    const current = view.state.doc.toString();
+    lastEmittedRef.current = content;
+    if (current === content) return;
+    view.dispatch({
+      changes: minimalChange(current, content),
+      annotations: ExternalChange.of(true),
+    });
+  }, [content]);
+
+  const applyLayoutTheme = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const { fontFamily: ff, fontSize: fs, paddingX: px } = layoutRef.current;
+    view.dispatch({
+      effects: layoutCompartmentRef.current.reconfigure(
+        buildLayoutTheme(ff, fs, px),
+      ),
+    });
+  }, []);
+
+  useEffect(() => {
+    applyLayoutTheme();
+  }, [fontFamily, fontSize, paddingX, applyLayoutTheme]);
+
+  // 网络/本地字体加载完成后重新测量（字形变化会让点击位置错位）
+  useEffect(() => {
+    const fonts = document.fonts;
+    if (!fonts) return;
+    const onDone = () => applyLayoutTheme();
+    fonts.addEventListener("loadingdone", onDone);
+    return () => fonts.removeEventListener("loadingdone", onDone);
+  }, [applyLayoutTheme]);
 
   const updateContent = useCallback(
     (value: string) => {
-      skipStoreSyncRef.current = true;
-      setCmValue(value);
+      lastEmittedRef.current = value;
       if (pane === "reference") {
         setRefContent(value);
         setRefTags(extractTags(value));
@@ -349,6 +429,49 @@ export function MarkdownEditor({
       }
     },
     [pane, updatePrimaryContent, setRefContent, setRefTags],
+  );
+
+  /** 记住每个文档的滚动位置与光标（仅主编辑区），切回标签页时恢复 */
+  const rememberViewState = useCallback(
+    (view: EditorView) => {
+      if (pane === "reference") return;
+      const path = activePathRef.current;
+      if (!path) return;
+      const sel = view.state.selection.main;
+      saveEditorViewState(path, {
+        scrollTop: view.scrollDOM.scrollTop,
+        selFrom: sel.from,
+        selTo: sel.to,
+      });
+    },
+    [pane],
+  );
+
+  const handleCreateEditor = useCallback(
+    (view: EditorView) => {
+      viewRef.current = view;
+      lastEmittedRef.current = view.state.doc.toString();
+      applyLayoutTheme();
+
+      if (pane === "reference") return;
+      const path = activePathRef.current;
+      const saved = path ? getEditorViewState(path) : undefined;
+      if (!saved) return;
+      const len = view.state.doc.length;
+      const from = Math.max(0, Math.min(saved.selFrom, len));
+      const to = Math.max(0, Math.min(saved.selTo, len));
+      view.dispatch({ selection: EditorSelection.range(from, to) });
+      // 等布局测量完成后再恢复滚动位置
+      requestAnimationFrame(() => {
+        if (viewRef.current !== view) return;
+        view.scrollDOM.scrollTop = saved.scrollTop;
+        requestAnimationFrame(() => {
+          if (viewRef.current !== view) return;
+          view.scrollDOM.scrollTop = saved.scrollTop;
+        });
+      });
+    },
+    [pane, applyLayoutTheme],
   );
 
   const cmTheme = themeId === "dark" ? "dark" : "light";
@@ -360,16 +483,11 @@ export function MarkdownEditor({
         width: 100%;
         background: var(--bg);
         color: var(--text);
-        font-family: ${fontFamily};
-        font-size: ${fontSize}px;
       }
 
       .cm-scroller {
         height: 100%;
         overflow: auto;
-        font-family: ${fontFamily};
-        font-size: ${fontSize}px;
-        line-height: 1.8;
         background: var(--bg);
         color: var(--text);
         box-sizing: border-box;
@@ -378,10 +496,6 @@ export function MarkdownEditor({
       .cm-content {
         min-height: 100%;
         box-sizing: border-box;
-        font-family: ${fontFamily};
-        font-size: ${fontSize}px;
-        line-height: 1.8;
-        padding: 20px 24px 48px;
         caret-color: var(--text);
         color: var(--text);
         white-space: pre-wrap;
@@ -443,7 +557,7 @@ export function MarkdownEditor({
         background: var(--selection-bg);
       }
     `,
-    [fontFamily, fontSize],
+    [],
   );
 
   useEffect(() => {
@@ -592,6 +706,7 @@ export function MarkdownEditor({
       markdown(),
       history(),
       EditorView.lineWrapping,
+      layoutCompartmentRef.current.of([]),
       associationCompartmentRef.current.of(associationFacet.of([])),
       associationField,
       foreshadowCompartmentRef.current.of(foreshadowFacet.of([])),
@@ -620,8 +735,14 @@ export function MarkdownEditor({
       ]),
       tagHighlightPlugin,
       selectionCountPlugin,
+      EditorView.domEventObservers({
+        scroll: (_e, view) => rememberViewState(view),
+      }),
       EditorView.updateListener.of((update) => {
         if (pane === "reference") return;
+        if (update.selectionSet || update.docChanged) {
+          rememberViewState(update.view);
+        }
         if (!update.docChanged) return;
         const userType = update.transactions.some((tr) =>
           tr.isUserEvent("input.type"),
@@ -631,7 +752,7 @@ export function MarkdownEditor({
         playTypewriterClick(0.22);
       }),
     ],
-    [pane],
+    [pane, rememberViewState],
   );
 
   useEffect(() => {
@@ -667,12 +788,10 @@ export function MarkdownEditor({
     >
       <CodeMirror
         key={activeFilePath ?? `${pane}-empty`}
-        value={cmValue}
+        value={initialDoc}
         height="100%"
         extensions={extensions}
-        onCreateEditor={(view) => {
-          viewRef.current = view;
-        }}
+        onCreateEditor={handleCreateEditor}
         onChange={(value) => {
           updateContent(value);
         }}

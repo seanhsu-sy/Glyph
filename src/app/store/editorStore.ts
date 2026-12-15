@@ -28,6 +28,8 @@ type EditorStore = {
   saveStatus: SaveStatus;
   fontFamily: string;
   fontSize: number;
+  /** 正文编辑区左右留白（px），保存在本机 */
+  editorPaddingX: number;
 
   toolRailOpen: boolean;
   sidePanelOpen: boolean;
@@ -53,6 +55,7 @@ type EditorStore = {
   setSaveStatus: (status: SaveStatus) => void;
   setFontFamily: (font: string) => void;
   setFontSize: (size: number) => void;
+  setEditorPaddingX: (px: number) => void;
   setTags: (tags: TagItem[]) => void;
   setActiveBlockIndex: (index: number | null) => void;
   setBookFolderPath: (path: string | null) => void;
@@ -66,6 +69,25 @@ type EditorStore = {
   toggleSidePanel: (mode: Exclude<SidePanelMode, null>) => void;
 };
 
+const EDITOR_PADDING_X_KEY = "glyph_editor_padding_x";
+export const EDITOR_PADDING_X_MIN = 0;
+export const EDITOR_PADDING_X_MAX = 240;
+const EDITOR_PADDING_X_DEFAULT = 24;
+
+function clampEditorPaddingX(px: number): number {
+  if (!Number.isFinite(px)) return EDITOR_PADDING_X_DEFAULT;
+  return Math.min(EDITOR_PADDING_X_MAX, Math.max(EDITOR_PADDING_X_MIN, Math.round(px)));
+}
+
+function readEditorPaddingX(): number {
+  try {
+    const raw = localStorage.getItem(EDITOR_PADDING_X_KEY);
+    return raw == null ? EDITOR_PADDING_X_DEFAULT : clampEditorPaddingX(Number(raw));
+  } catch {
+    return EDITOR_PADDING_X_DEFAULT;
+  }
+}
+
 /** 当前文档编辑区状态（撤销/重做由 CodeMirror 负责） */
 const createEditorStoreSlice: StateCreator<EditorStore> = (set) => ({
   filePath: null,
@@ -76,6 +98,7 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set) => ({
   saveStatus: "idle",
   fontFamily: '"Noto Sans SC", system-ui, sans-serif',
   fontSize: 18,
+  editorPaddingX: readEditorPaddingX(),
 
   toolRailOpen: false,
   sidePanelOpen: false,
@@ -129,6 +152,15 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set) => ({
   setSaveStatus: (status: SaveStatus) => set({ saveStatus: status }),
   setFontFamily: (font: string) => set({ fontFamily: font }),
   setFontSize: (size: number) => set({ fontSize: size }),
+  setEditorPaddingX: (px: number) => {
+    const v = clampEditorPaddingX(px);
+    try {
+      localStorage.setItem(EDITOR_PADDING_X_KEY, String(v));
+    } catch {
+      /* ignore */
+    }
+    set({ editorPaddingX: v });
+  },
   setTags: (tags: TagItem[]) => set({ tags }),
   setActiveBlockIndex: (index: number | null) =>
     set({ activeBlockIndex: index }),

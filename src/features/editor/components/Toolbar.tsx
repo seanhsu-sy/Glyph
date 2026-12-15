@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 
-import { useEditorStore } from "../../../app/store/editorStore";
+import {
+  EDITOR_PADDING_X_MAX,
+  EDITOR_PADDING_X_MIN,
+  useEditorStore,
+} from "../../../app/store/editorStore";
 import { getMarkdownEditorHandle } from "./MarkdownEditor";
 import { useFileActions } from "../../files/hooks/useFileActions";
 
@@ -64,6 +68,8 @@ export function Toolbar({
   const setFontFamily = useEditorStore((s) => s.setFontFamily);
   const fontSize = useEditorStore((s) => s.fontSize);
   const setFontSize = useEditorStore((s) => s.setFontSize);
+  const editorPaddingX = useEditorStore((s) => s.editorPaddingX);
+  const setEditorPaddingX = useEditorStore((s) => s.setEditorPaddingX);
 
   const toolRailOpen = useEditorStore((s) => s.toolRailOpen);
   const sidePanelOpen = useEditorStore((s) => s.sidePanelOpen);
@@ -168,6 +174,28 @@ export function Toolbar({
         >
           A+
         </button>
+
+        <label
+          title="正文左右留白"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
+            color: "var(--text-sub)",
+          }}
+        >
+          留白
+          <input
+            type="range"
+            min={EDITOR_PADDING_X_MIN}
+            max={EDITOR_PADDING_X_MAX}
+            step={4}
+            value={editorPaddingX}
+            onChange={(e) => setEditorPaddingX(Number(e.currentTarget.value))}
+            style={{ width: 80 }}
+          />
+        </label>
 
         {onAnnotateSelection ? (
           <button
