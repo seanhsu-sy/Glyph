@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getDailyStats,
   getStatsOverview,
@@ -33,7 +33,11 @@ type CalendarCell = {
   totalWords: number;
   totalDurationMs: number;
   sessions: number;
+  /** 是否在所选统计范围内（范围外的格子不显示，仅用于补齐整周） */
+  inRange: boolean;
 };
+
+type RangePreset = "last365" | "custom" | `year-${number}`;
 
 type DetailDocItem = {
   docPath: string;
@@ -136,66 +140,107 @@ function startOfWeekMonday(date: Date) {
 }
 
 
-function buildTwelveMonthCalendar(stats: DailyStat[]) {
+function parseDateKey(key: string) {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
+function addDaysKey(key: string, days: number) {
+  const date = parseDateKey(key);
+  date.setDate(date.getDate() + days);
+  return formatLocalDateKey(date);
+}
+
+function emptyDay(date: string): DailyStat {
+  return { date, totalWords: 0, totalDurationMs: 0, sessions: 0 };
+}
+
+/** 所选范围内的每一天（无记录的日子补 0），热力图与总结共用这一份数据 */
+function buildRangeDays(stats: DailyStat[], startKey: string, endKey: string) {
   const map = buildDailyRangeMap(stats);
-  const today = new Date();
+  const result: DailyStat[] = [];
+  for (let key = startKey; key <= endKey; key = addDaysKey(key, 1)) {
+    result.push(map.get(key) ?? emptyDay(key));
+  }
+  return result;
+}
 
-  // 让今天大致在中间：
-  // 左边 26 周，右边 25 周，总共 52 周
-  const todayWeekStart = startOfWeekMonday(today);
-
-  const firstWeekStart = new Date(todayWeekStart);
-  firstWeekStart.setDate(todayWeekStart.getDate() - 26 * 7);
-
+/** 按周排列的热力图：从开始日期所在周的周一，到结束日期所在周 */
+function buildRangeCalendar(rangeDays: DailyStat[], startKey: string, endKey: string) {
+  const map = buildDailyRangeMap(rangeDays);
   const columns: CalendarCell[][] = [];
   const monthLabels: string[] = [];
+  let cursor = startOfWeekMonday(parseDateKey(startKey));
+  const endDate = parseDateKey(endKey);
+  let lastMonth = -1;
 
-  let cursor = new Date(firstWeekStart);
-
-  for (let weekIndex = 0; weekIndex < 52; weekIndex += 1) {
-    const monthAnchor = new Date(cursor);
-    const monthLabel =
-      monthAnchor.getDate() <= 7
-        ? monthAnchor.toLocaleString("en-US", { month: "short" })
-        : "";
-
-    monthLabels.push(monthLabel);
-
+  while (cursor <= endDate) {
     const column: CalendarCell[] = [];
-
+    let label = "";
     for (let row = 0; row < 7; row += 1) {
       const cellDate = new Date(cursor);
       cellDate.setDate(cursor.getDate() + row);
       const key = formatLocalDateKey(cellDate);
-
-      const item =
-        map.get(key) ?? {
-          date: key,
-          totalWords: 0,
-          totalDurationMs: 0,
-          sessions: 0,
-        };
-
-      column.push(item);
+      const inRange = key >= startKey && key <= endKey;
+      if (inRange && cellDate.getMonth() !== lastMonth && (cellDate.getDate() <= 7 || lastMonth === -1)) {
+        lastMonth = cellDate.getMonth();
+        label =
+          cellDate.getMonth() === 0 || columns.length === 0
+            ? `${cellDate.getFullYear()}年${cellDate.getMonth() + 1}月`
+            : `${cellDate.getMonth() + 1}月`;
+      }
+      column.push({ ...(map.get(key) ?? emptyDay(key)), inRange });
     }
-
     columns.push(column);
-
+    monthLabels.push(label);
     cursor = new Date(cursor);
     cursor.setDate(cursor.getDate() + 7);
   }
 
-  let lastShownMonth = "";
-  const dedupedLabels = monthLabels.map((label) => {
-    if (!label) return "";
-    if (label === lastShownMonth) return "";
-    lastShownMonth = label;
-    return label;
-  });
+  return { columns, monthLabels };
+}
+
+/** 所选范围的总结（与热力图使用同一份 rangeDays） */
+function summarizeRange(rangeDays: DailyStat[]) {
+  const active = rangeDays.filter((d) => d.totalWords > 0);
+  const totalWords = rangeDays.reduce((sum, d) => sum + d.totalWords, 0);
+  const totalDurationMs = rangeDays.reduce((sum, d) => sum + d.totalDurationMs, 0);
+
+  let longestStreak = 0;
+  let run = 0;
+  for (const d of rangeDays) {
+    run = d.totalWords > 0 ? run + 1 : 0;
+    longestStreak = Math.max(longestStreak, run);
+  }
+
+  const bestDay =
+    active.length > 0
+      ? active.reduce((best, cur) => (cur.totalWords > best.totalWords ? cur : best))
+      : null;
+
+  const monthTotals = new Map<string, number>();
+  for (const d of rangeDays) {
+    const m = d.date.slice(0, 7);
+    monthTotals.set(m, (monthTotals.get(m) ?? 0) + d.totalWords);
+  }
+  let bestMonth: { month: string; words: number } | null = null;
+  for (const [month, words] of monthTotals) {
+    if (words > 0 && (!bestMonth || words > bestMonth.words)) {
+      bestMonth = { month, words };
+    }
+  }
 
   return {
-    columns,
-    monthLabels: dedupedLabels,
+    totalWords,
+    totalDurationMs,
+    activeDays: active.length,
+    totalDays: rangeDays.length,
+    longestStreak,
+    bestDay,
+    bestMonth,
+    averageWords: active.length > 0 ? Math.round(totalWords / active.length) : 0,
+    averageMinutes:
+      active.length > 0 ? Math.round(totalDurationMs / active.length / 60000) : 0,
   };
 }
 
@@ -243,6 +288,16 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
   const [targetInput, setTargetInput] = useState("2000");
 
   const [selectedDate, setSelectedDate] = useState<string>(getTodayLocalDateString());
+
+  /** 热力图与总结的统计范围 */
+  const [rangePreset, setRangePreset] = useState<RangePreset>("last365");
+  const [customStart, setCustomStart] = useState(() =>
+    addDaysKey(getTodayLocalDateString(), -364),
+  );
+  const [customEnd, setCustomEnd] = useState(getTodayLocalDateString);
+  const calendarScrollRef = useRef<HTMLDivElement>(null);
+  /** 「全部书籍」时用于计算各书占比 */
+  const [perBookDaily, setPerBookDaily] = useState<Record<string, DailyStat[]>>({});
 
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [hoveredLogs, setHoveredLogs] = useState<WritingLog[]>([]);
@@ -307,8 +362,87 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
 
   const recent7 = useMemo(() => summarizeRollingWindow(rolling7), [rolling7]);
   const recent30 = useMemo(() => summarizeRollingWindow(rolling30), [rolling30]);
-  const calendarSourceStats = useMemo(() => buildLastNDays(dailyStats, 365), [dailyStats]);
-  const calendarData = useMemo(() => buildTwelveMonthCalendar(dailyStats), [dailyStats]);
+  const todayKeyForRange = getTodayLocalDateString();
+  const yearOptions = useMemo(() => {
+    const years = new Set<number>([Number(todayKeyForRange.slice(0, 4))]);
+    for (const d of dailyStats) years.add(Number(d.date.slice(0, 4)));
+    return [...years].filter(Number.isFinite).sort((a, b) => b - a);
+  }, [dailyStats, todayKeyForRange]);
+
+  const { rangeStart, rangeEnd } = useMemo(() => {
+    if (rangePreset === "last365") {
+      return { rangeStart: addDaysKey(todayKeyForRange, -364), rangeEnd: todayKeyForRange };
+    }
+    if (rangePreset === "custom") {
+      const a = customStart || todayKeyForRange;
+      const b = customEnd || todayKeyForRange;
+      return a <= b ? { rangeStart: a, rangeEnd: b } : { rangeStart: b, rangeEnd: a };
+    }
+    const year = rangePreset.slice(5);
+    const end = `${year}-12-31`;
+    return {
+      rangeStart: `${year}-01-01`,
+      rangeEnd: end > todayKeyForRange ? todayKeyForRange : end,
+    };
+  }, [rangePreset, customStart, customEnd, todayKeyForRange]);
+
+  const calendarSourceStats = useMemo(
+    () => buildRangeDays(dailyStats, rangeStart, rangeEnd),
+    [dailyStats, rangeStart, rangeEnd],
+  );
+  const calendarData = useMemo(
+    () => buildRangeCalendar(calendarSourceStats, rangeStart, rangeEnd),
+    [calendarSourceStats, rangeStart, rangeEnd],
+  );
+  const rangeSummary = useMemo(
+    () => summarizeRange(calendarSourceStats),
+    [calendarSourceStats],
+  );
+
+  // 换范围后滚动到最近的日期（最右侧）
+  useEffect(() => {
+    const el = calendarScrollRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [rangeStart, rangeEnd]);
+
+  // 全部书籍时，读取每本书的每日数据，用于范围内各书占比
+  useEffect(() => {
+    if (selectedBookId !== "all") return;
+    let cancelled = false;
+    void (async () => {
+      const entries = await Promise.all(
+        books.map(async (b) => {
+          try {
+            return [b.id, await getDailyStats(b.id)] as const;
+          } catch {
+            return [b.id, [] as DailyStat[]] as const;
+          }
+        }),
+      );
+      if (!cancelled) setPerBookDaily(Object.fromEntries(entries));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [books, selectedBookId, dailyStats]);
+
+  const perBookShare = useMemo(() => {
+    if (selectedBookId !== "all") return [];
+    return books
+      .map((b) => ({
+        id: b.id,
+        title: b.title,
+        words: (perBookDaily[b.id] ?? [])
+          .filter((d) => d.date >= rangeStart && d.date <= rangeEnd)
+          .reduce((sum, d) => sum + d.totalWords, 0),
+      }))
+      .filter((x) => x.words > 0)
+      .sort((a, b) => b.words - a.words);
+  }, [books, perBookDaily, rangeStart, rangeEnd, selectedBookId]);
+
+  const rangeTitle = rangePreset.startsWith("year-")
+    ? `${rangePreset.slice(5)} 年度总结`
+    : `范围总结（${rangeStart} ~ ${rangeEnd}）`;
 
   const todayKey = getTodayLocalDateString();
   const todayStat = dailyStats.find((item) => item.date === todayKey) ?? null;
@@ -817,7 +951,82 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
       </section>
 
       <section className="stats-card">
-        <div className="stats-card-title">码字日历</div>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+          }}
+        >
+          <div className="stats-card-title">码字日历</div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              flexWrap: "wrap",
+              fontSize: 11,
+              color: "var(--text-sub)",
+            }}
+          >
+            <span>统计范围</span>
+            <select
+              value={rangePreset}
+              onChange={(e) => setRangePreset(e.currentTarget.value as RangePreset)}
+              style={{
+                border: "1px solid var(--btn-border)",
+                borderRadius: 8,
+                background: "var(--btn-bg)",
+                color: "var(--text)",
+                padding: "4px 8px",
+                fontSize: 11,
+              }}
+            >
+              <option value="last365">近一年</option>
+              {yearOptions.map((y) => (
+                <option key={y} value={`year-${y}`}>
+                  {y} 年
+                </option>
+              ))}
+              <option value="custom">自定义…</option>
+            </select>
+            {rangePreset === "custom" ? (
+              <>
+                <input
+                  type="date"
+                  value={customStart}
+                  max={todayKeyForRange}
+                  onChange={(e) => setCustomStart(e.currentTarget.value)}
+                  style={{
+                    border: "1px solid var(--btn-border)",
+                    borderRadius: 8,
+                    background: "var(--btn-bg)",
+                    color: "var(--text)",
+                    padding: "3px 6px",
+                    fontSize: 11,
+                  }}
+                />
+                <span>至</span>
+                <input
+                  type="date"
+                  value={customEnd}
+                  max={todayKeyForRange}
+                  onChange={(e) => setCustomEnd(e.currentTarget.value)}
+                  style={{
+                    border: "1px solid var(--btn-border)",
+                    borderRadius: 8,
+                    background: "var(--btn-bg)",
+                    color: "var(--text)",
+                    padding: "3px 6px",
+                    fontSize: 11,
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+        </div>
 
         <div
           style={{
@@ -827,6 +1036,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
           }}
         >
           <div
+            ref={calendarScrollRef}
             style={{
               overflowX: "auto",
               paddingBottom: 6,
@@ -897,6 +1107,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
                       style={{
                         gridColumn: colIndex + 2,
                         gridRow: rowIndex + 2,
+                        visibility: item.inRange ? "visible" : "hidden",
                       }}
                       onClick={() => {
                         setSelectedDate(item.date);
@@ -1075,7 +1286,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
               }}
             >
               <div style={{ fontSize: 10, color: "var(--text-sub)", marginBottom: 6 }}>
-                近 365 天活跃天数
+                所选范围活跃天数
               </div>
               <div
                 style={{
@@ -1159,6 +1370,111 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
                 </div>
               </div>
             </div>
+          </div>
+
+          <div
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: 12,
+              background: "var(--btn-bg)",
+              padding: 14,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 700, color: "var(--text)" }}>
+              {rangeTitle}
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+                gap: 10,
+              }}
+            >
+              {[
+                ["总字数", `${rangeSummary.totalWords} 字`],
+                ["总时长", `${formatHours(rangeSummary.totalDurationMs)}`],
+                ["写作天数", `${rangeSummary.activeDays} / ${rangeSummary.totalDays} 天`],
+                ["最长连续", `${rangeSummary.longestStreak} 天`],
+                [
+                  "最高产的一天",
+                  rangeSummary.bestDay
+                    ? `${rangeSummary.bestDay.date} · ${rangeSummary.bestDay.totalWords} 字`
+                    : "暂无",
+                ],
+                [
+                  "最高产的月份",
+                  rangeSummary.bestMonth
+                    ? `${rangeSummary.bestMonth.month} · ${rangeSummary.bestMonth.words} 字`
+                    : "暂无",
+                ],
+                ["活跃日均字数", `${rangeSummary.averageWords} 字`],
+                ["活跃日均时长", `${rangeSummary.averageMinutes} 分`],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <div style={{ fontSize: 10, color: "var(--text-sub)", marginBottom: 4 }}>
+                    {label}
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>
+                    {value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {perBookShare.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ fontSize: 10, color: "var(--text-sub)" }}>各书占比</div>
+                {perBookShare.map((b) => {
+                  const pct =
+                    rangeSummary.totalWords > 0
+                      ? Math.round((b.words / rangeSummary.totalWords) * 100)
+                      : 0;
+                  return (
+                    <div
+                      key={b.id}
+                      style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11 }}
+                    >
+                      <span
+                        title={b.title}
+                        style={{
+                          width: 120,
+                          flexShrink: 0,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          color: "var(--text)",
+                        }}
+                      >
+                        {b.title}
+                      </span>
+                      <div
+                        style={{
+                          flex: 1,
+                          height: 8,
+                          borderRadius: 4,
+                          background: "rgba(148,163,184,0.18)",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: "100%",
+                            background: "var(--accent)",
+                          }}
+                        />
+                      </div>
+                      <span style={{ width: 110, flexShrink: 0, textAlign: "right", color: "var(--text-sub)" }}>
+                        {b.words} 字 · {pct}%
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </div>
       </section>
