@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clearBookCover,
   createBook,
@@ -11,6 +11,10 @@ import {
 } from "../shared/lib/tauri";
 import type { Book } from "../shared/lib/tauri";
 import { getPendingInitialUntitledKey } from "../shared/lib/virtualDocument";
+import {
+  loadHiddenBookGroups,
+  saveHiddenBookGroups,
+} from "../shared/lib/hiddenBookGroups";
 import { getStatsOverview } from "../shared/lib/stats";
 import type { StatsOverview } from "../shared/lib/stats";
 import { hasTauriCore } from "../shared/lib/tauriRuntime";
@@ -251,6 +255,17 @@ export function BookListPage({
   const [descriptionDraft, setDescriptionDraft] = useState("");
 
   const [groupFilter, setGroupFilter] = useState<"all" | string>("all");
+  const [hiddenGroups, setHiddenGroups] = useState<string[]>(loadHiddenBookGroups);
+  const [showHiddenGroups, setShowHiddenGroups] = useState(false);
+  const toggleGroupHidden = useCallback((group: string) => {
+    setHiddenGroups((prev) => {
+      const next = prev.includes(group)
+        ? prev.filter((g) => g !== group)
+        : [...prev, group];
+      saveHiddenBookGroups(next);
+      return next;
+    });
+  }, []);
   const [bookSearchQuery, setBookSearchQuery] = useState("");
   const [libraryNarrow, setLibraryNarrow] = useState(false);
   const [editingGroupBookId, setEditingGroupBookId] = useState<string | null>(null);
@@ -510,10 +525,37 @@ export function BookListPage({
     return sortGroupKeys(s);
   }, [books]);
 
+  const hiddenGroupsInUse = useMemo(
+    () => hiddenGroups.filter((g) => uniqueGroupKeys.includes(g)),
+    [hiddenGroups, uniqueGroupKeys],
+  );
+
+  const visibleGroupKeys = useMemo(
+    () =>
+      showHiddenGroups
+        ? uniqueGroupKeys
+        : uniqueGroupKeys.filter((g) => !hiddenGroups.includes(g)),
+    [uniqueGroupKeys, hiddenGroups, showHiddenGroups],
+  );
+
   const filteredBooks = useMemo(() => {
-    if (groupFilter === "all") return books;
+    if (groupFilter === "all") {
+      if (showHiddenGroups) return books;
+      return books.filter((b) => !hiddenGroups.includes(displayGroupName(b.group)));
+    }
     return books.filter((b) => displayGroupName(b.group) === groupFilter);
-  }, [books, groupFilter]);
+  }, [books, groupFilter, hiddenGroups, showHiddenGroups]);
+
+  // 当前筛选的分组被隐藏后回到「全部」
+  useEffect(() => {
+    if (
+      groupFilter !== "all" &&
+      !showHiddenGroups &&
+      hiddenGroups.includes(groupFilter)
+    ) {
+      setGroupFilter("all");
+    }
+  }, [groupFilter, hiddenGroups, showHiddenGroups]);
 
   const searchedBooks = useMemo(() => {
     const q = bookSearchQuery.trim().toLowerCase();
@@ -548,7 +590,8 @@ export function BookListPage({
   }, [searchedBooks]);
 
   const showSectionHeader =
-    groupFilter === "all" && uniqueGroupKeysInView.length > 1;
+    groupFilter === "all" &&
+    (uniqueGroupKeysInView.length > 1 || hiddenGroupsInUse.length > 0);
 
   const bookGridStyle = {
     display: "grid",
@@ -952,16 +995,17 @@ export function BookListPage({
                 >
                   全部
                 </button>
-                {uniqueGroupKeys.map((g) => (
+                {visibleGroupKeys.map((g) => (
                   <button
                     key={g}
                     type="button"
                     onClick={() => setGroupFilter(g)}
+                    title={hiddenGroups.includes(g) ? "已隐藏的分组" : undefined}
                     style={{
                       border: `1px solid ${groupFilter === g ? "var(--accent)" : "var(--btn-border)"}`,
                       borderRadius: 8,
                       background: groupFilter === g ? "var(--accent-soft)" : "var(--btn-bg)",
-                      color: "var(--text)",
+                      color: hiddenGroups.includes(g) ? "var(--text-sub)" : "var(--text)",
                       padding: "4px 10px",
                       cursor: "pointer",
                       fontSize: 11,
@@ -970,6 +1014,26 @@ export function BookListPage({
                     {g}
                   </button>
                 ))}
+                {hiddenGroupsInUse.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowHiddenGroups((v) => !v)}
+                    title="被隐藏分组中的书默认不显示；书籍本身不受影响"
+                    style={{
+                      border: `1px dashed ${showHiddenGroups ? "var(--accent)" : "var(--btn-border)"}`,
+                      borderRadius: 8,
+                      background: showHiddenGroups ? "var(--accent-soft)" : "transparent",
+                      color: "var(--text-sub)",
+                      padding: "4px 10px",
+                      cursor: "pointer",
+                      fontSize: 11,
+                    }}
+                  >
+                    {showHiddenGroups
+                      ? "收起已隐藏"
+                      : `显示已隐藏（${hiddenGroupsInUse.length}）`}
+                  </button>
+                ) : null}
                 <span
                   style={{
                     marginLeft: 4,
@@ -1053,9 +1117,36 @@ export function BookListPage({
                       fontSize: 12,
                       fontWeight: 600,
                       color: "var(--text-sub)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
                     }}
                   >
-                    {sectionGroup}
+                    <span>
+                      {sectionGroup}
+                      {hiddenGroups.includes(sectionGroup) ? "（已隐藏）" : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupHidden(sectionGroup)}
+                      title={
+                        hiddenGroups.includes(sectionGroup)
+                          ? "恢复在书库中显示这个分组"
+                          : "在书库中隐藏这个分组（书籍不会被删除或修改）"
+                      }
+                      style={{
+                        border: "1px solid var(--btn-border)",
+                        borderRadius: 6,
+                        background: "var(--btn-bg)",
+                        color: "var(--text-sub)",
+                        padding: "1px 6px",
+                        cursor: "pointer",
+                        fontSize: 10,
+                        fontWeight: 400,
+                      }}
+                    >
+                      {hiddenGroups.includes(sectionGroup) ? "取消隐藏" : "隐藏"}
+                    </button>
                   </div>
                 ) : null}
                 <div style={bookGridStyle}>
