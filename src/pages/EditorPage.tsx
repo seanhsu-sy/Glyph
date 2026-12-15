@@ -167,6 +167,7 @@ const DEFAULT_SIDE_W = 320;
 const DEFAULT_REF_SPLIT_W = 400;
 const DEFAULT_LIBRARY_W = 280;
 const MAX_LIBRARY_W = 560;
+const TAB_GROUP_COLORS = ["#6d8cff", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899"];
 const SPLIT_DIVIDER_W = 6;
 
 function fileNameFromDiskPath(path: string): string {
@@ -209,6 +210,52 @@ export function EditorPage({
   const updateTabContent = useTabStore((s) => s.updateTabContent);
   const renameTabByPath = useTabStore((s) => s.renameTabByPath);
   const removeTabByPath = useTabStore((s) => s.removeTabByPath);
+  const setTabGroup = useTabStore((s) => s.setTabGroup);
+  const ungroupTabs = useTabStore((s) => s.ungroupTabs);
+
+  /** 标签页临时分组：折叠状态与右键菜单（仅本次打开期间有效） */
+  const [collapsedTabGroups, setCollapsedTabGroups] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [tabMenu, setTabMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+    newGroup: string;
+  } | null>(null);
+  const [groupMenu, setGroupMenu] = useState<{
+    group: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const tabGroupNames = useMemo(() => {
+    const names: string[] = [];
+    for (const t of bookTabs) {
+      if (t.group && !names.includes(t.group)) names.push(t.group);
+    }
+    return names;
+  }, [bookTabs]);
+
+  const tabBarItems = useMemo(() => {
+    type Item =
+      | { kind: "group"; group: string; count: number; color: string; collapsed: boolean }
+      | { kind: "tab"; tab: (typeof bookTabs)[number]; color: string | null };
+    const items: Item[] = [];
+    tabGroupNames.forEach((group, i) => {
+      const color = TAB_GROUP_COLORS[i % TAB_GROUP_COLORS.length];
+      const members = bookTabs.filter((t) => t.group === group);
+      const collapsed = collapsedTabGroups.has(`${book.id}\u0000${group}`);
+      items.push({ kind: "group", group, count: members.length, color, collapsed });
+      for (const tab of members) {
+        if (!collapsed || tab.id === activeTabId) items.push({ kind: "tab", tab, color });
+      }
+    });
+    for (const tab of bookTabs) {
+      if (!tab.group) items.push({ kind: "tab", tab, color: null });
+    }
+    return items;
+  }, [bookTabs, tabGroupNames, collapsedTabGroups, book.id, activeTabId]);
 
   const foreshadowRecords = useForeshadowingStore((s) => s.records);
   const loadForeshadowBook = useForeshadowingStore((s) => s.loadBook);
@@ -1963,7 +2010,49 @@ export function EditorPage({
               ≡
             </button>
           ) : null}
-          {bookTabs.map((tab) => {
+          {tabBarItems.map((item) => {
+            if (item.kind === "group") {
+              const key = `${book.id}\u0000${item.group}`;
+              return (
+                <button
+                  key={`group-${item.group}`}
+                  type="button"
+                  title={`分组「${item.group}」：点击${item.collapsed ? "展开" : "折叠"}，右键可解散`}
+                  onClick={() =>
+                    setCollapsedTabGroups((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    })
+                  }
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTabMenu(null);
+                    setGroupMenu({ group: item.group, x: e.clientX, y: e.clientY });
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    border: `1px solid ${item.color}`,
+                    borderRadius: 8,
+                    background: "transparent",
+                    color: item.color,
+                    padding: "3px 7px",
+                    cursor: "pointer",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {item.collapsed ? "▸" : "▾"} {item.group}
+                  <span style={{ fontWeight: 400, opacity: 0.8 }}>{item.count}</span>
+                </button>
+              );
+            }
+            const tab = item.tab;
             const tabActive = tab.id === activeTabId;
 
             return (
@@ -1972,7 +2061,12 @@ export function EditorPage({
                 onClick={() => {
                   setActiveTab(book.id, tab.id);
                 }}
-                title={tab.fileName}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setGroupMenu(null);
+                  setTabMenu({ tabId: tab.id, x: e.clientX, y: e.clientY, newGroup: "" });
+                }}
+                title={`${tab.fileName}${tab.group ? `（分组：${tab.group}）` : ""}\n右键可加入分组`}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -1983,6 +2077,9 @@ export function EditorPage({
                   padding: "4px 8px",
                   borderRadius: 8,
                   border: "1px solid var(--btn-border)",
+                  borderLeft: item.color
+                    ? `3px solid ${item.color}`
+                    : "1px solid var(--btn-border)",
                   background: tabActive ? "rgba(59,130,246,0.12)" : "var(--btn-bg)",
                   cursor: "pointer",
                   flexShrink: tabActive ? 0 : 1,
@@ -3192,6 +3289,173 @@ export function EditorPage({
             setAssociations(loadAssociations());
           }}
         />
+      ) : null}
+
+      {tabMenu || groupMenu ? (
+        <div
+          onClick={() => {
+            setTabMenu(null);
+            setGroupMenu(null);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setTabMenu(null);
+            setGroupMenu(null);
+          }}
+          style={{ position: "fixed", inset: 0, zIndex: 70 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: Math.min((tabMenu ?? groupMenu)!.x, window.innerWidth - 220),
+              top: Math.min((tabMenu ?? groupMenu)!.y + 4, window.innerHeight - 260),
+              width: 200,
+              background: "var(--card)",
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+              boxShadow: "0 10px 30px rgba(0,0,0,0.15)",
+              padding: 6,
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+            }}
+          >
+            {tabMenu
+              ? (() => {
+                  const tab = bookTabs.find((t) => t.id === tabMenu.tabId);
+                  if (!tab) return null;
+                  const createGroup = () => {
+                    const name = tabMenu.newGroup.trim();
+                    if (!name) return;
+                    setTabGroup(tab.id, name);
+                    setTabMenu(null);
+                  };
+                  return (
+                    <>
+                      <div style={{ fontSize: 10, color: "var(--text-sub)", padding: "2px 8px" }}>
+                        临时分组（关闭应用后不保留）
+                      </div>
+                      {tabGroupNames
+                        .filter((g) => g !== tab.group)
+                        .map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => {
+                              setTabGroup(tab.id, g);
+                              setTabMenu(null);
+                            }}
+                            style={{
+                    display: "block",
+                    width: "100%",
+                    textAlign: "left",
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text)",
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    fontSize: 11,
+                  }}
+                          >
+                            加入「{g}」
+                          </button>
+                        ))}
+                      <div style={{ display: "flex", gap: 4, padding: "2px 4px" }}>
+                        <input
+                          type="text"
+                          autoFocus
+                          placeholder="新分组名"
+                          value={tabMenu.newGroup}
+                          onChange={(e) =>
+                            setTabMenu((m) => (m ? { ...m, newGroup: e.target.value } : m))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === "Enter") createGroup();
+                            if (e.key === "Escape") setTabMenu(null);
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            boxSizing: "border-box",
+                            padding: "4px 6px",
+                            border: "1px solid var(--btn-border)",
+                            borderRadius: 6,
+                            background: "var(--btn-bg)",
+                            color: "var(--text)",
+                            fontSize: 11,
+                            outline: "none",
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={createGroup}
+                          style={{
+                            border: "1px solid var(--btn-border)",
+                            borderRadius: 6,
+                            background: "var(--btn-bg)",
+                            color: "var(--text)",
+                            padding: "4px 6px",
+                            cursor: "pointer",
+                            fontSize: 11,
+                          }}
+                        >
+                          新建
+                        </button>
+                      </div>
+                      {tab.group ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTabGroup(tab.id, null);
+                            setTabMenu(null);
+                          }}
+                          style={{
+                    display: "block",
+                    width: "100%",
+                    textAlign: "left",
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text)",
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    fontSize: 11,
+                  }}
+                        >
+                          移出分组「{tab.group}」
+                        </button>
+                      ) : null}
+                    </>
+                  );
+                })()
+              : groupMenu ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ungroupTabs(book.id, groupMenu.group);
+                      setGroupMenu(null);
+                    }}
+                    style={{
+                    display: "block",
+                    width: "100%",
+                    textAlign: "left",
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text)",
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    fontSize: 11,
+                  }}
+                  >
+                    解散分组「{groupMenu.group}」（标签页保留）
+                  </button>
+                ) : null}
+          </div>
+        </div>
       ) : null}
 
       {saveChapterDialog ? (

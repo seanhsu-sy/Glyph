@@ -7,6 +7,8 @@ export type Tab = {
   fileName: string;
   content: string;
   isDirty: boolean;
+  /** 临时分组名（仅本次打开期间有效） */
+  group?: string;
 };
 
 type TabStore = {
@@ -47,10 +49,29 @@ type TabStore = {
   ) => void;
 
   removeTabByPath: (filePath: string) => void;
+
+  /** 设置/取消标签页的临时分组 */
+  setTabGroup: (tabId: string, group: string | null) => void;
+  /** 解散某本书中的一个分组（标签页保留） */
+  ungroupTabs: (bookId: string, group: string) => void;
 };
 
 export const useTabStore = create<TabStore>((set, get) => ({
   tabs: [],
+
+  setTabGroup: (tabId, group) =>
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.id === tabId ? { ...t, group: group?.trim() || undefined } : t,
+      ),
+    })),
+
+  ungroupTabs: (bookId, group) =>
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.bookId === bookId && t.group === group ? { ...t, group: undefined } : t,
+      ),
+    })),
   activeTabIdByBook: {},
 
   getActiveTabId: (bookId) => get().activeTabIdByBook[bookId] ?? null,
