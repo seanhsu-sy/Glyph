@@ -1214,7 +1214,6 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
                         >
                           <span>{item.totalWords} 字</span>
                           <span>{formatMinutes(item.totalDurationMs)} 分钟</span>
-                          <span>{item.sessions} 场</span>
                         </div>
                       </div>
                     ))}
@@ -1286,7 +1285,6 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
                 >
                   <span>{selectedSummary.totalWords} 字</span>
                   <span>{formatMinutes(selectedSummary.totalDurationMs)} 分钟</span>
-                  <span>{selectedSummary.sessions} 场</span>
                 </div>
               ) : (
                 <div style={{ fontSize: 11, color: "var(--text-sub)" }}>

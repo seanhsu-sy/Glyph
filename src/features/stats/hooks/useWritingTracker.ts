@@ -28,7 +28,10 @@ type Session = {
 };
 
 const IDLE_THRESHOLD = 30_000;
-const MIN_DURATION = 3_000;
+/** 连续写作时每隔这么久落盘一次，避免直接关闭程序时丢失整段字数 */
+const CHECKPOINT_INTERVAL = 30_000;
+/** 一段写作最短按 1 秒记时长（后端要求 durationMs > 0） */
+const MIN_LOG_DURATION = 1_000;
 /** Tauri invoke 异常卡住时避免 Promise 永久挂起 */
 const STATS_RPC_TIMEOUT_MS = 12_000;
 
@@ -78,12 +81,16 @@ function resetSession(
   };
 }
 
+/**
+ * 记录字数变化。返回 true 表示停顿超过 IDLE_THRESHOLD 后重新开始写作，
+ * 调用方需先把之前的一段落盘（见 flushSession），再调用 beginAfterIdle。
+ */
 function touchSessionWordCount(
   sessionsRef: { current: Record<string, Session> },
   docPath: string,
   wordCount: number,
   now: number,
-) {
+): boolean {
   let session = sessionsRef.current[docPath];
   if (!session) {
     resetSession(sessionsRef, docPath, wordCount, now);
@@ -94,20 +101,25 @@ function touchSessionWordCount(
     session.startWordCount = wordCount;
     session.lastWordCount = wordCount;
     session.settling = false;
+    session.startTime = now;
     session.lastTime = now;
-    return;
+    return false;
   }
 
-  if (now - session.lastTime > IDLE_THRESHOLD) {
-    session.startTime = now;
-    session.startWordCount = wordCount;
-    session.lastWordCount = wordCount;
-    session.settling = false;
-    session.lastTime = now;
-    return;
-  }
+  if (wordCount === session.lastWordCount) return false;
+
+  if (now - session.lastTime > IDLE_THRESHOLD) return true;
 
   session.lastTime = now;
+  session.lastWordCount = wordCount;
+  return false;
+}
+
+/** 停顿后重新开始：以停顿前的字数为基线，本次输入的字也计入 */
+function beginAfterIdle(session: Session, wordCount: number, now: number) {
+  session.startTime = now;
+  session.lastTime = now;
+  session.startWordCount = session.lastWordCount;
   session.lastWordCount = wordCount;
 }
 
@@ -149,21 +161,31 @@ export function useWritingTracker({
 
   const [liveExtra, setLiveExtra] = useState({ words: 0, durationMs: 0 });
 
-  const flushSessionRef = useRef<(docPath: string) => Promise<void>>(
-    async () => {},
-  );
+  const flushSessionRef = useRef<
+    (docPath: string, keep?: boolean) => Promise<void>
+  >(async () => {});
 
-  async function flushSession(docPath: string) {
+  /**
+   * 把文档当前累计的字数增量写入日志。
+   * keep=true 时保留会话（以当前字数为新基线继续统计），用于停顿/定时落盘；
+   * 否则结束会话（切换文档、离开写作页）。
+   */
+  async function flushSession(docPath: string, keep = false) {
     const session = sessionsRef.current[docPath];
     if (!session) return;
 
-    const duration = session.lastTime - session.startTime;
     const wordDelta = session.lastWordCount - session.startWordCount;
+    const startTime = session.startTime;
+    const endTime = session.lastTime;
 
-    if (duration < MIN_DURATION || wordDelta === 0 || session.settling) {
+    if (keep) {
+      session.startWordCount = session.lastWordCount;
+      session.startTime = session.lastTime;
+    } else {
       delete sessionsRef.current[docPath];
-      return;
     }
+
+    if (wordDelta === 0 || session.settling) return;
 
     const targetBookId = resolveBookIdForDocPath(docPath, bookId);
 
@@ -173,18 +195,19 @@ export function useWritingTracker({
           bookId: targetBookId,
           docPath,
           date: todayStr(),
-          startTime: session.startTime,
-          endTime: session.lastTime,
-          durationMs: duration,
+          startTime,
+          endTime: Math.max(endTime, startTime + MIN_LOG_DURATION),
+          durationMs: Math.max(endTime - startTime, MIN_LOG_DURATION),
           wordDelta,
         }),
         STATS_RPC_TIMEOUT_MS,
       );
-      delete sessionsRef.current[docPath];
       await refreshTodaySummaryAndNotify();
     } catch (err) {
       console.error("appendWritingLog failed", err);
-      delete sessionsRef.current[docPath];
+      // 写入失败：把增量还给仍在进行的会话，下次落盘时重试
+      const cur = sessionsRef.current[docPath];
+      if (cur && !cur.settling) cur.startWordCount -= wordDelta;
     }
   }
 
@@ -200,14 +223,12 @@ export function useWritingTracker({
 
     if (prev.filePath && prev.filePath !== filePath) {
       void flushSession(prev.filePath);
-      delete sessionsRef.current[prev.filePath];
     }
     if (
       prev.referenceFilePath &&
       prev.referenceFilePath !== referenceFilePath
     ) {
       void flushSession(prev.referenceFilePath);
-      delete sessionsRef.current[prev.referenceFilePath];
     }
 
     if (filePath && filePath !== prev.filePath) {
@@ -229,18 +250,54 @@ export function useWritingTracker({
   useEffect(() => {
     const now = Date.now();
 
-    if (filePath) {
-      touchSessionWordCount(sessionsRef, filePath, wordCount, now);
-    }
-    if (referenceFilePath) {
-      touchSessionWordCount(
-        sessionsRef,
-        referenceFilePath,
-        referenceWordCount,
-        now,
-      );
-    }
+    const touch = (docPath: string, count: number) => {
+      if (touchSessionWordCount(sessionsRef, docPath, count, now)) {
+        // 停顿前的一段先落盘（flushSession 同步取走增量），再开始新的一段
+        void flushSession(docPath, true);
+        const session = sessionsRef.current[docPath];
+        if (session) beginAfterIdle(session, count, now);
+      }
+    };
+
+    if (filePath) touch(filePath, wordCount);
+    if (referenceFilePath) touch(referenceFilePath, referenceWordCount);
   }, [filePath, wordCount, referenceFilePath, referenceWordCount]);
+
+  // 停顿超过 IDLE_THRESHOLD 或连续写作满 CHECKPOINT_INTERVAL 时落盘，
+  // 这样统计面板能及时看到，直接关闭程序也最多丢失几十秒的字数。
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      for (const [docPath, s] of Object.entries(sessionsRef.current)) {
+        if (s.settling || s.lastWordCount === s.startWordCount) continue;
+        if (
+          now - s.lastTime > IDLE_THRESHOLD ||
+          now - s.startTime > CHECKPOINT_INTERVAL
+        ) {
+          void flushSessionRef.current(docPath, true);
+        }
+      }
+    }, 5_000);
+
+    const flushAll = () => {
+      Object.keys(sessionsRef.current).forEach((docPath) => {
+        void flushSessionRef.current(docPath, true);
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushAll();
+    };
+    window.addEventListener("blur", flushAll);
+    window.addEventListener("pagehide", flushAll);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("blur", flushAll);
+      window.removeEventListener("pagehide", flushAll);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (!filePath && !referenceFilePath) {

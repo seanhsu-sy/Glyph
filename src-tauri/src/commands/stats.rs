@@ -216,6 +216,9 @@ fn calculate_streaks(daily_stats: &[DailyStat]) -> (i64, i64) {
     (current_streak, longest_streak)
 }
 
+/// 两段写作记录间隔不超过该值时视为同一次写作并合并
+const MERGE_GAP_MS: i64 = 60_000;
+
 #[tauri::command]
 pub fn append_writing_log(app: AppHandle, input: WritingLogInput) -> Result<(), String> {
     if input.book_id.trim().is_empty() {
@@ -240,6 +243,24 @@ pub fn append_writing_log(app: AppHandle, input: WritingLogInput) -> Result<(), 
 
     let path = stats_file_path(&app)?;
     let mut file = read_log_file(&path)?;
+
+    // 前端会在连续写作中分段落盘（防止关闭程序时丢字）；与上一段首尾相接的
+    // 同一文档记录合并为一条，避免一次写作被拆成很多碎片。
+    if let Some(last) = file.logs.iter_mut().rev().find(|l| {
+        l.book_id == input.book_id && l.doc_path == input.doc_path && l.date == input.date
+    }) {
+        let gap = input.start_time - last.end_time;
+        if (0..=MERGE_GAP_MS).contains(&gap) {
+            last.end_time = last.end_time.max(input.end_time);
+            last.duration_ms += input.duration_ms;
+            last.word_delta += input.word_delta;
+            if last.word_delta == 0 {
+                let id = last.id.clone();
+                file.logs.retain(|l| l.id != id);
+            }
+            return write_log_file(&path, &file);
+        }
+    }
 
     let log = WritingLog {
         id: format!("{}::{}::{}", input.book_id, input.doc_path, input.start_time),
