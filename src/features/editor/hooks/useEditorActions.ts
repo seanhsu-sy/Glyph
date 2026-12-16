@@ -25,14 +25,13 @@ export function extractTags(text: string): TagItem[] {
 
 export function useEditorActions() {
   const setContent = useEditorStore((s) => s.setContent);
-  const setTags = useEditorStore((s) => s.setTags);
 
+  // 标签不再每键全文提取：只有「关联」面板用到，由面板打开时按需计算
   const updateContent = useCallback(
-    (value: string) => {
-      setContent(value);
-      setTags(extractTags(value));
+    (value: string, wordCount?: number) => {
+      setContent(value, wordCount);
     },
-    [setContent, setTags],
+    [setContent],
   );
 
   return {

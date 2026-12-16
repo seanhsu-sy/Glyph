@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import CodeMirror, { ExternalChange } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
-import { Compartment, EditorSelection, Facet, StateField } from "@codemirror/state";
+import {
+  Compartment,
+  EditorSelection,
+  Facet,
+  StateField,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   DecorationSet,
@@ -32,7 +38,7 @@ import {
   saveEditorViewState,
 } from "../../../shared/lib/editorViewState";
 import { countWords } from "../../../shared/lib/wordCount";
-import { extractTags, useEditorActions } from "../hooks/useEditorActions";
+import { useEditorActions } from "../hooks/useEditorActions";
 import type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
 import { moveTableCell, runTableCommand } from "../markdownTable";
 
@@ -283,12 +289,50 @@ const foreshadowField = StateField.define<DecorationSet>({
   update(decorations, tr) {
     const prev = tr.startState.facet(foreshadowFacet);
     const next = tr.state.facet(foreshadowFacet);
-    if (!tr.docChanged && prev === next) {
-      return decorations;
+    if (prev === next) {
+      // 锚点没变：高亮随输入平移即可（写作页按节流快照重算锚点，不再每键重建）
+      return tr.docChanged ? decorations.map(tr.changes) : decorations;
     }
     return buildForeshadowDecorations(tr.state, next);
   },
   provide: (field) => EditorView.decorations.from(field),
+});
+
+/**
+ * 正文字数（与 countWords 口径一致），随编辑增量更新：
+ * 字数按行可加（换行不属于任何字/词），所以每次只需重数被改动的那几行，
+ * 不必每输入一个字就把整章重数一遍。
+ */
+function sumLineWords(doc: Text, lines: Set<number>) {
+  let n = 0;
+  for (const no of lines) n += countWords(doc.line(no).text);
+  return n;
+}
+
+const wordCountField = StateField.define<number>({
+  create(state) {
+    return countWords(state.doc.toString());
+  },
+  update(count, tr) {
+    if (!tr.docChanged) return count;
+    const oldDoc = tr.startState.doc;
+    const newDoc = tr.state.doc;
+    const oldLines = new Set<number>();
+    const newLines = new Set<number>();
+    tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+      for (let l = oldDoc.lineAt(fromA).number, e = oldDoc.lineAt(toA).number; l <= e; l++) {
+        oldLines.add(l);
+      }
+      for (let l = newDoc.lineAt(fromB).number, e = newDoc.lineAt(toB).number; l <= e; l++) {
+        newLines.add(l);
+      }
+    });
+    // 大段替换（如粘贴整章）时直接全文重数更省事
+    if (oldLines.size + newLines.size > 2000) {
+      return countWords(newDoc.toString());
+    }
+    return count - sumLineWords(oldDoc, oldLines) + sumLineWords(newDoc, newLines);
+  },
 });
 
 /**
@@ -338,6 +382,22 @@ function minimalChange(oldText: string, newText: string) {
   return { from: start, to: endOld, insert: newText.slice(start, endNew) };
 }
 
+/**
+ * 传给 @uiw/react-codemirror 的选项必须保持引用稳定：
+ * 它只要发现 basicSetup / onChange / extensions 等引用变了，就会对整个编辑器做一次
+ * StateEffect.reconfigure（重建全部扩展、快捷键表，并重新挂载主题样式表导致整页样式重算）。
+ * 以前这里每次渲染都传新的对象/箭头函数，等于每输入一个字就重配一次编辑器。
+ */
+const BASIC_SETUP = {
+  lineNumbers: false,
+  foldGutter: false,
+  highlightActiveLineGutter: false,
+  searchKeymap: true,
+} as const;
+
+const EMPTY_ASSOC_ANCHORS: AssocAnchor[] = [];
+const EMPTY_FORESHADOW_ANCHORS: ForeshadowAnchor[] = [];
+
 type MarkdownEditorProps = {
   associationAnchors?: AssocAnchor[];
   foreshadowAnchors?: ForeshadowAnchor[];
@@ -346,15 +406,14 @@ type MarkdownEditorProps = {
 };
 
 export function MarkdownEditor({
-  associationAnchors = [],
-  foreshadowAnchors = [],
+  associationAnchors = EMPTY_ASSOC_ANCHORS,
+  foreshadowAnchors = EMPTY_FORESHADOW_ANCHORS,
   pane = "primary",
 }: MarkdownEditorProps) {
-  const primaryContent = useEditorStore((s) => s.content);
+  // 注意：这里不订阅正文 content。正文每输入一个字都会变，订阅它会让编辑器组件每键重渲染；
+  // 外部改动通过下面的 store.subscribe 直接写进 CodeMirror。
   const primaryFilePath = useEditorStore((s) => s.filePath);
-  const refContent = useReferencePaneStore((s) => s.content);
   const refFilePath = useReferencePaneStore((s) => s.filePath);
-  const content = pane === "reference" ? refContent : primaryContent;
   const activeFilePath = pane === "reference" ? refFilePath : primaryFilePath;
 
   const fontFamily = useEditorStore((s) => s.fontFamily);
@@ -363,7 +422,6 @@ export function MarkdownEditor({
 
   const { updateContent: updatePrimaryContent } = useEditorActions();
   const setRefContent = useReferencePaneStore((s) => s.setContent);
-  const setRefTags = useReferencePaneStore((s) => s.setTags);
 
   const viewRef = useRef<EditorView | null>(null);
   const associationCompartmentRef = useRef(new Compartment());
@@ -382,25 +440,45 @@ export function MarkdownEditor({
    * （回填旧内容会吞掉输入法刚提交的字符，例如 Windows 上标点需要按两次）。
    * 只在切换文档时给出初始内容；外部修改（如侧栏大纲编辑同一文件）按差异写回。
    */
+  const readStoreContent = useCallback(
+    () =>
+      pane === "reference"
+        ? useReferencePaneStore.getState().content
+        : useEditorStore.getState().content,
+    [pane],
+  );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const initialDoc = useMemo(() => content, [activeFilePath]);
-  const lastEmittedRef = useRef(content);
+  const initialDoc = useMemo(() => readStoreContent(), [activeFilePath, readStoreContent]);
+  const lastEmittedRef = useRef(initialDoc);
 
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    // 编辑器内部统一用 \n 换行；Windows 文件的 \r\n 先统一，
-    // 否则会被当成内容变化，按差异写回时单独的 \r 会变成多余的空行
-    const next = normalizeLineEndings(content);
-    if (next === lastEmittedRef.current) return;
-    const current = view.state.doc.toString();
-    lastEmittedRef.current = next;
-    if (current === next) return;
-    view.dispatch({
-      changes: minimalChange(current, next),
-      annotations: ExternalChange.of(true),
+    const applyExternal = (content: string) => {
+      const view = viewRef.current;
+      if (!view) return;
+      // 编辑器内部统一用 \n 换行；Windows 文件的 \r\n 先统一，
+      // 否则会被当成内容变化，按差异写回时单独的 \r 会变成多余的空行
+      const next = normalizeLineEndings(content);
+      // 自己刚发出的内容（正常输入）直接跳过，不做全文比较
+      if (next === lastEmittedRef.current) return;
+      const current = view.state.doc.toString();
+      lastEmittedRef.current = next;
+      if (current === next) return;
+      view.dispatch({
+        changes: minimalChange(current, next),
+        annotations: ExternalChange.of(true),
+      });
+    };
+    // 订阅期间可能已有外部改动（例如挂载与订阅之间），先对齐一次
+    applyExternal(readStoreContent());
+    const store = pane === "reference" ? useReferencePaneStore : useEditorStore;
+    return (store as typeof useEditorStore).subscribe((state, prev) => {
+      if (state.content === prev.content) return;
+      // 换了文档：编辑器会按新路径重建并直接用新内容初始化，
+      // 不能把新文档的内容写进旧文档的编辑器（会弄乱旧文档记住的光标）
+      if (state.filePath !== prev.filePath) return;
+      applyExternal(state.content);
     });
-  }, [content]);
+  }, [pane, readStoreContent]);
 
   const applyLayoutTheme = useCallback(() => {
     const view = viewRef.current;
@@ -427,27 +505,33 @@ export function MarkdownEditor({
   }, [applyLayoutTheme]);
 
   const updateContent = useCallback(
-    (value: string) => {
+    (value: string, update?: ViewUpdate) => {
       lastEmittedRef.current = value;
+      const wordCount = update?.state.field(wordCountField, false);
       if (pane === "reference") {
-        setRefContent(value);
-        setRefTags(extractTags(value));
+        setRefContent(value, wordCount);
       } else {
-        updatePrimaryContent(value);
+        updatePrimaryContent(value, wordCount);
       }
     },
-    [pane, updatePrimaryContent, setRefContent, setRefTags],
+    [pane, updatePrimaryContent, setRefContent],
   );
 
-  /** 记住每个文档的滚动位置与光标（仅主编辑区），切回标签页时恢复 */
+  /**
+   * 记住每个文档的滚动位置与光标（仅主编辑区），切回标签页时恢复。
+   * 输入/选区变化时只记光标，不读 scrollTop：在 CodeMirror 更新中途读 scrollTop
+   * 会强制浏览器同步排版（每键一次）。滚动位置由 scroll 事件单独记录。
+   */
   const rememberViewState = useCallback(
-    (view: EditorView) => {
+    (view: EditorView, readScroll: boolean) => {
       if (pane === "reference") return;
       const path = activePathRef.current;
       if (!path) return;
       const sel = view.state.selection.main;
       saveEditorViewState(path, {
-        scrollTop: view.scrollDOM.scrollTop,
+        scrollTop: readScroll
+          ? view.scrollDOM.scrollTop
+          : (getEditorViewState(path)?.scrollTop ?? 0),
         selFrom: sel.from,
         selTo: sel.to,
       });
@@ -727,6 +811,7 @@ export function MarkdownEditor({
       associationField,
       foreshadowCompartmentRef.current.of(foreshadowFacet.of([])),
       foreshadowField,
+      wordCountField,
       keymap.of([
         {
           key: "Enter",
@@ -757,12 +842,12 @@ export function MarkdownEditor({
       tagHighlightPlugin,
       selectionCountPlugin,
       EditorView.domEventObservers({
-        scroll: (_e, view) => rememberViewState(view),
+        scroll: (_e, view) => rememberViewState(view, true),
       }),
       EditorView.updateListener.of((update) => {
         if (pane === "reference") return;
         if (update.selectionSet || update.docChanged) {
-          rememberViewState(update.view);
+          rememberViewState(update.view, false);
         }
         if (!update.docChanged) return;
         const userType = update.transactions.some((tr) =>
@@ -813,15 +898,8 @@ export function MarkdownEditor({
         height="100%"
         extensions={extensions}
         onCreateEditor={handleCreateEditor}
-        onChange={(value) => {
-          updateContent(value);
-        }}
-        basicSetup={{
-          lineNumbers: false,
-          foldGutter: false,
-          highlightActiveLineGutter: false,
-          searchKeymap: true,
-        }}
+        onChange={updateContent}
+        basicSetup={BASIC_SETUP}
         theme={cmTheme}
         style={{
           height: "100%",

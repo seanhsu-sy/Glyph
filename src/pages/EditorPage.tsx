@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { useEditorStore } from "../app/store/editorStore";
+import { useEditorContentSnapshot } from "../features/editor/hooks/useEditorContentSnapshot";
 import { useReferencePaneStore } from "../app/store/referencePaneStore";
 import { useShallow } from "zustand/react/shallow";
 import { useTabStore } from "../app/store/tabStore";
@@ -181,11 +182,12 @@ export function EditorPage({
   onExitToLibrary,
   onSwitchBook,
 }: EditorPageProps) {
-  const content = useEditorStore((s) => s.content);
+  // 正文/字数用节流快照，不直接订阅：否则每输入一个字整个写作页都要重渲染。
+  // 需要此刻最新正文时（保存、重命名、跳转等）读 useEditorStore.getState().content。
+  const { content, wordCount: liveWordCount } = useEditorContentSnapshot();
   const filePath = useEditorStore((s) => s.filePath);
   const fileName = useEditorStore((s) => s.fileName);
   const isDirty = useEditorStore((s) => s.isDirty);
-  const liveWordCount = useEditorStore((s) => s.wordCount);
   const setFile = useEditorStore((s) => s.setFile);
   const setContent = useEditorStore((s) => s.setContent);
   const setDirty = useEditorStore((s) => s.setDirty);
@@ -626,8 +628,15 @@ export function EditorPage({
     [docs],
   );
 
+  // 快照只用来触发重算；计算时读 store 里此刻的正文，保证锚点位置与编辑器当前文本一致
   const foreshadowAnchorsRaw = useMemo(
-    () => anchorsForDocumentPath(content, foreshadowRecords, filePath),
+    () =>
+      anchorsForDocumentPath(
+        useEditorStore.getState().content,
+        foreshadowRecords,
+        filePath,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [content, foreshadowRecords, filePath],
   );
   const foreshadowAnchors = useStableAnchors(foreshadowAnchorsRaw);
@@ -683,16 +692,28 @@ export function EditorPage({
       return promise;
     }
 
+    // 保存此刻最新的正文（而不是渲染时的快照），且必须与 store 当前文档一致
+    const latest = useEditorStore.getState();
+    if (latest.filePath !== filePath) return true;
+    const text = latest.content;
+
     try {
       setSaveStatus("saving");
-      await saveFileContent(filePath, content);
-      setDirty(false);
-      setSaveStatus("saved");
+      await saveFileContent(filePath, text);
+      // 保存期间又输入了新内容：保持「未保存」，让自动保存再存一次
+      const after = useEditorStore.getState();
+      const stillSame = after.filePath === filePath && after.content === text;
+      if (stillSame) {
+        setDirty(false);
+        setSaveStatus("saved");
+      } else {
+        setSaveStatus("unsaved");
+      }
 
       if (activeTabId) {
         updateTabContent(activeTabId, {
-          content,
-          isDirty: false,
+          content: text,
+          isDirty: !stillSame,
           fileName,
           filePath,
         });
@@ -706,7 +727,6 @@ export function EditorPage({
     }
   }, [
     filePath,
-    content,
     activeTabId,
     fileName,
     setFile,
@@ -964,19 +984,31 @@ export function EditorPage({
     // 未命名文稿不自动保存：需用户 ⌘S 并填写章节名
     if (isVirtualUntitledPath(filePath)) return;
 
-    const timer = window.setTimeout(() => {
+    // 自动保存：最后一次输入停顿 1 秒后保存。直接订阅 store 重新计时，
+    // 不依赖写作页重渲染（写作页只拿节流快照，不会每键渲染）
+    let timer = window.setTimeout(() => {
       void handleSave();
     }, 1000);
+    const unsub = useEditorStore.subscribe((s, prev) => {
+      if (s.content === prev.content) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void handleSave();
+      }, 1000);
+    });
 
     return () => {
+      unsub();
       window.clearTimeout(timer);
     };
-  }, [filePath, content, isDirty, handleSave]);
+  }, [filePath, isDirty, handleSave]);
 
   useEffect(() => {
     if (!filePath || isVirtualUntitledPath(filePath)) return;
     const t = window.setTimeout(() => {
-      void reconcileForeshadowDoc(filePath, content);
+      const latest = useEditorStore.getState();
+      if (latest.filePath !== filePath) return;
+      void reconcileForeshadowDoc(filePath, latest.content);
     }, 1800);
     return () => window.clearTimeout(t);
   }, [filePath, content, reconcileForeshadowDoc]);
@@ -1150,34 +1182,73 @@ export function EditorPage({
     }, 0);
   }, [activeTabId, setFile, setDirty, setSaveStatus]);
 
+  /**
+   * 把编辑区内容同步回标签页缓存（300ms 防抖）。
+   * 直接订阅 store 而不是依赖渲染：pendingTabSyncRef 每次输入都保持最新，
+   * 写作页本身不用跟着每键重渲染；切换标签时下面的清理逻辑仍会立即写回。
+   */
   useEffect(() => {
-    if (!activeTabId) return;
-    if (!filePath) return;
-    if (syncingFromTabRef.current) return;
+    let timer: number | undefined;
 
-    pendingTabSyncRef.current = {
-      tabId: activeTabId,
-      content,
-      isDirty,
-      fileName,
-      filePath,
-    };
-
-    const timer = window.setTimeout(() => {
+    const writePending = () => {
       const pending = pendingTabSyncRef.current;
-      if (!pending || pending.tabId !== activeTabId) return;
+      if (!pending) return;
+      const tab = useTabStore.getState().tabs.find((t) => t.id === pending.tabId);
+      // 只写回仍指向同一文档的标签，防止把一篇的正文写进另一篇的标签
+      if (!tab || tab.filePath !== pending.filePath) return;
       updateTabContent(pending.tabId, {
         content: pending.content,
         isDirty: pending.isDirty,
         fileName: pending.fileName,
         filePath: pending.filePath,
       });
-    }, 300);
+    };
+
+    const unsub = useEditorStore.subscribe((s, prev) => {
+      if (
+        s.content === prev.content &&
+        s.isDirty === prev.isDirty &&
+        s.fileName === prev.fileName &&
+        s.filePath === prev.filePath
+      ) {
+        return;
+      }
+      if (syncingFromTabRef.current) return;
+      if (!s.filePath) return;
+      const tabId = useTabStore.getState().getActiveTabId(book.id);
+      if (!tabId) return;
+
+      const prevPending = pendingTabSyncRef.current;
+      if (prevPending && prevPending.tabId !== tabId) {
+        // 已切到别的标签：先把上一个标签还没写回的内容写回去
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        writePending();
+      }
+
+      pendingTabSyncRef.current = {
+        tabId,
+        content: s.content,
+        isDirty: s.isDirty,
+        fileName: s.fileName,
+        filePath: s.filePath,
+      };
+
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        const pending = pendingTabSyncRef.current;
+        if (!pending) return;
+        if (pending.tabId !== useTabStore.getState().getActiveTabId(book.id)) return;
+        writePending();
+      }, 300);
+    });
 
     return () => {
-      window.clearTimeout(timer);
+      unsub();
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [activeTabId, filePath, fileName, content, isDirty, updateTabContent]);
+  }, [book.id, updateTabContent]);
 
   useEffect(() => {
     return () => {
@@ -1412,7 +1483,7 @@ export function EditorPage({
         window.alert("该文档已不存在。");
         return;
       }
-      let textForResolve = content;
+      let textForResolve = useEditorStore.getState().content;
       if (filePath !== doc.path) {
         try {
           textForResolve = await readFile(doc.path);
@@ -1440,7 +1511,7 @@ export function EditorPage({
       foreshadowJumpRef.current = jump;
       await openDocNow(doc);
     },
-    [content, docs, filePath, isDirty, openDocNow],
+    [docs, filePath, isDirty, openDocNow],
   );
 
   const handleSaveAnchorDraft = () => {
@@ -1568,7 +1639,8 @@ export function EditorPage({
         setFile({
           filePath: renamed.path,
           fileName: renamed.name,
-          content,
+          // 用此刻最新正文，快照可能落后几百毫秒
+          content: useEditorStore.getState().content,
         });
       }
 
@@ -2962,7 +3034,6 @@ export function EditorPage({
                         <OutlinePanel
                           docs={docs}
                           currentFilePath={filePath}
-                          editorContent={content}
                           onEditorContentChange={setContent}
                           editorDirty={isDirty}
                           onOpenOutlineInEditor={async (doc) => {

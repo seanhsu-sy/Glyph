@@ -5,6 +5,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { useEditorStore } from "../../../app/store/editorStore";
 import { readFile, saveFileContent } from "../../../shared/lib/tauri";
 import type { DocumentItem } from "../../../shared/lib/tauri";
 
@@ -32,7 +33,6 @@ type OutlinePanelProps = {
   docs: DocumentItem[];
   /** 当前主编辑区打开的文件路径；与侧栏选中的大纲一致时，右侧大纲与中间编辑器共用同一份内容 */
   currentFilePath: string | null;
-  editorContent: string;
   onEditorContentChange: (content: string) => void;
   /** 主编辑区是否有未保存修改（用于侧栏换篇前与左侧一致：先提示保存） */
   editorDirty: boolean;
@@ -56,7 +56,6 @@ const KIND_LABEL = "大纲";
 export function OutlinePanel({
   docs,
   currentFilePath,
-  editorContent,
   onEditorContentChange,
   editorDirty,
   onOpenOutlineInEditor,
@@ -84,6 +83,10 @@ export function OutlinePanel({
     if (selectedOutlinePath !== currentFilePath) return false;
     return panelDocs.some((d) => d.path === currentFilePath);
   }, [currentFilePath, selectedOutlinePath, panelDocs]);
+
+  // 与主编辑区联动编辑同一篇大纲时才订阅正文（受控 textarea 需要实时值）；
+  // 未联动时不订阅，避免主编辑区每输入一个字本面板都重渲染
+  const editorContent = useEditorStore((s) => (isLinked ? s.content : ""));
 
   /** 仅当主编辑区「换到」某大纲路径时对齐侧栏，避免 loadDocs 刷新列表时把用户从列表视图拽回详情 */
   const lastSyncedCenterOutlineRef = useRef<string | null>(null);

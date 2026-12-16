@@ -49,7 +49,8 @@ type EditorStore = {
     },
     options?: { isDirty?: boolean },
   ) => void;
-  setContent: (content: string) => void;
+  /** wordCount 可由编辑器增量算好传入，省去每次输入全文重数 */
+  setContent: (content: string, wordCount?: number) => void;
   setDirty: (dirty: boolean) => void;
   setWordCount: (count: number) => void;
   setSaveStatus: (status: SaveStatus) => void;
@@ -125,19 +126,19 @@ const createEditorStoreSlice: StateCreator<EditorStore> = (set) => ({
     });
   },
 
-  setContent: (content: string) =>
+  setContent: (content: string, wordCount?: number) =>
     set((state) => {
       if (content === state.content) {
         return {
           content,
-          wordCount: countWords(content),
+          wordCount: wordCount ?? countWords(content),
         };
       }
 
       return {
         content,
         isDirty: true,
-        wordCount: countWords(content),
+        wordCount: wordCount ?? countWords(content),
         saveStatus: "unsaved" as SaveStatus,
       };
     }),

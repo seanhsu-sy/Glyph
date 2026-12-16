@@ -11,13 +11,17 @@ function fileNameFromPath(path: string): string {
   return parts[parts.length - 1] || "Untitled.md";
 }
 
+/** 正文在执行操作时再读取，不订阅：订阅会让工具栏每输入一个字都重渲染 */
+function readContent() {
+  return useEditorStore.getState().content;
+}
+
 export function useFileActions() {
   const setFile = useEditorStore((s) => s.setFile);
   const setDirty = useEditorStore((s) => s.setDirty);
   const setSaveStatus = useEditorStore((s) => s.setSaveStatus);
 
   const filePath = useEditorStore((s) => s.filePath);
-  const content = useEditorStore((s) => s.content);
 
   const openFile = useCallback(async (): Promise<void> => {
     const opened = await openMarkdownFile();
@@ -37,6 +41,7 @@ export function useFileActions() {
 
   const saveFileAsAction = useCallback(async (): Promise<void> => {
     setSaveStatus("saving");
+    const content = readContent();
     try {
       const newPath = await saveFileAs(content);
 
@@ -68,7 +73,7 @@ export function useFileActions() {
       console.error("save as failed", err);
       setSaveStatus("unsaved");
     }
-  }, [content, filePath, setFile, setDirty, setSaveStatus]);
+  }, [filePath, setFile, setDirty, setSaveStatus]);
 
   const saveFile = useCallback(async (): Promise<void> => {
     if (!filePath) {
@@ -84,7 +89,7 @@ export function useFileActions() {
 
     setSaveStatus("saving");
     try {
-      await saveMarkdownFile(filePath, content);
+      await saveMarkdownFile(filePath, readContent());
       setDirty(false);
       setSaveStatus("saved");
     } catch (err) {
@@ -93,7 +98,6 @@ export function useFileActions() {
     }
   }, [
     filePath,
-    content,
     setDirty,
     setSaveStatus,
     saveFileAsAction,

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import { useEditorStore } from "../../../app/store/editorStore";
 import { getMarkdownEditorHandle } from "../../editor/components/MarkdownEditor";
+import { extractTags } from "../../editor/hooks/useEditorActions";
 
 type ReferenceItem = {
   keyword: string;
@@ -105,7 +106,8 @@ function groupReferencesByKeyword(items: ReferenceItem[]) {
 
 export function ReferencesPanel() {
   const content = useEditorStore((s) => s.content);
-  const tags = useEditorStore((s) => s.tags);
+  // 标签只在本面板打开时按需提取，不在每次输入时全文扫描
+  const tags = useMemo(() => extractTags(content), [content]);
   const setActiveBlockIndex = useEditorStore((s) => s.setActiveBlockIndex);
 
   const grouped = useMemo(() => {

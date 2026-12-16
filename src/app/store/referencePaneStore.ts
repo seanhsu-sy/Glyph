@@ -15,7 +15,7 @@ type ReferencePaneState = {
     fileName: string;
     content: string;
   }) => void;
-  setContent: (content: string) => void;
+  setContent: (content: string, wordCount?: number) => void;
   setTags: (tags: TagItem[]) => void;
   markSaved: () => void;
   clear: () => void;
@@ -37,15 +37,15 @@ export const useReferencePaneStore = create<ReferencePaneState>((set, get) => ({
       wordCount: countWords(content),
       tags: [],
     }),
-  setContent: (content: string) => {
+  setContent: (content: string, wordCount?: number) => {
     if (content === get().content) {
-      set({ wordCount: countWords(content) });
+      set({ wordCount: wordCount ?? countWords(content) });
       return;
     }
     set({
       content,
       isDirty: true,
-      wordCount: countWords(content),
+      wordCount: wordCount ?? countWords(content),
     });
   },
   setTags: (tags) => set({ tags }),
