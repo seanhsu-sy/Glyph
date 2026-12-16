@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getDailyStats,
   getStatsOverview,
@@ -46,6 +46,8 @@ type CalendarCell = {
   sessions: number;
   /** 是否在所选统计范围内（范围外的格子不显示，仅用于补齐整周） */
   inRange: boolean;
+  /** 今天之后的日子（仅「近一年」显示，淡显、不可点） */
+  isFuture: boolean;
 };
 
 type RangePreset = "last365" | "custom" | `year-${number}`;
@@ -140,17 +142,21 @@ function startOfWeekMonday(date: Date) {
 
 
 /** 按周排列的热力图：从开始日期所在周的周一，到结束日期所在周 */
-function buildRangeCalendar(rangeDays: DailyStat[], startKey: string, endKey: string) {
+function buildRangeCalendar(
+  rangeDays: DailyStat[],
+  startKey: string,
+  endKey: string,
+  todayKey: string,
+) {
   const map = buildDailyRangeMap(rangeDays);
   const columns: CalendarCell[][] = [];
-  const monthLabels: string[] = [];
+  const labelMarks: { col: number; year: number; month: number }[] = [];
   let cursor = startOfWeekMonday(parseDateKey(startKey));
   const endDate = parseDateKey(endKey);
   let lastMonth = -1;
 
   while (cursor <= endDate) {
     const column: CalendarCell[] = [];
-    let label = "";
     for (let row = 0; row < 7; row += 1) {
       const cellDate = new Date(cursor);
       cellDate.setDate(cursor.getDate() + row);
@@ -158,20 +164,58 @@ function buildRangeCalendar(rangeDays: DailyStat[], startKey: string, endKey: st
       const inRange = key >= startKey && key <= endKey;
       if (inRange && cellDate.getMonth() !== lastMonth && (cellDate.getDate() <= 7 || lastMonth === -1)) {
         lastMonth = cellDate.getMonth();
-        label =
-          cellDate.getMonth() === 0 || columns.length === 0
-            ? `${cellDate.getFullYear()}年${cellDate.getMonth() + 1}月`
-            : `${cellDate.getMonth() + 1}月`;
+        labelMarks.push({
+          col: columns.length,
+          year: cellDate.getFullYear(),
+          month: cellDate.getMonth(),
+        });
       }
-      column.push({ ...(map.get(key) ?? emptyDay(key)), inRange });
+      column.push({ ...(map.get(key) ?? emptyDay(key)), inRange, isFuture: key > todayKey });
     }
     columns.push(column);
-    monthLabels.push(label);
     cursor = new Date(cursor);
     cursor.setDate(cursor.getDate() + 7);
   }
 
-  return { columns, monthLabels };
+  return { columns, monthLabels: layoutMonthLabels(labelMarks, columns.length) };
+}
+
+/** 每列 16px + 4px 间距 */
+const CALENDAR_COLUMN_PITCH = 20;
+
+/** 估算 11px 标签宽度（偏宽估计，Windows 字体比 macOS 宽） */
+function estimateLabelWidth(text: string) {
+  let w = 0;
+  for (const ch of text) w += ch.charCodeAt(0) > 255 ? 12 : 7.5;
+  return w + 6;
+}
+
+/**
+ * 月份标签排版：首个标签和每年 1 月带年份；
+ * 相邻标签放不下时，去掉前一个（通常是开头不满一个月的那个），年份顺延给后一个。
+ */
+function layoutMonthLabels(
+  marks: { col: number; year: number; month: number }[],
+  columnCount: number,
+) {
+  const kept: { col: number; year: number; month: number; withYear: boolean }[] = [];
+  for (const m of marks) {
+    const withYear = kept.length === 0 || m.month === 0;
+    kept.push({ ...m, withYear });
+    while (kept.length >= 2) {
+      const prev = kept[kept.length - 2];
+      const cur = kept[kept.length - 1];
+      const prevText = prev.withYear ? `${prev.year}年${prev.month + 1}月` : `${prev.month + 1}月`;
+      if ((cur.col - prev.col) * CALENDAR_COLUMN_PITCH >= estimateLabelWidth(prevText)) break;
+      kept.splice(kept.length - 2, 1);
+      if (prev.withYear) cur.withYear = true;
+    }
+  }
+  const labels: string[] = new Array(columnCount).fill("");
+  for (const k of kept) {
+    labels[k.col] = k.withYear ? `${k.year}年${k.month + 1}月` : `${k.month + 1}月`;
+  }
+  return labels;
 }
 
 function getDocNameFromPath(docPath: string) {
@@ -233,14 +277,18 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [hoveredLogs, setHoveredLogs] = useState<WritingLog[]>([]);
   const [hoverLoading, setHoverLoading] = useState(false);
+  const hoverTooltipRef = useRef<HTMLDivElement>(null);
   const [hoverTooltip, setHoverTooltip] = useState<{
     visible: boolean;
     x: number;
     y: number;
+    /** 悬停格子的位置，用于在窗口边缘时翻转/收回浮窗 */
+    anchor: { left: number; right: number; top: number; bottom: number } | null;
   }>({
     visible: false,
     x: 0,
     y: 0,
+    anchor: null,
   });
 
   const scopeKey = selectedBookId === "all" ? "all" : selectedBookId;
@@ -302,7 +350,11 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
 
   const { rangeStart, rangeEnd } = useMemo(() => {
     if (rangePreset === "last365") {
-      return { rangeStart: addDaysKey(todayKeyForRange, -364), rangeEnd: todayKeyForRange };
+      // 今天居中：前后各约半年（未来的格子留空）
+      return {
+        rangeStart: addDaysKey(todayKeyForRange, -182),
+        rangeEnd: addDaysKey(todayKeyForRange, 182),
+      };
     }
     if (rangePreset === "custom") {
       const a = customStart || todayKeyForRange;
@@ -317,23 +369,33 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
     };
   }, [rangePreset, customStart, customEnd, todayKeyForRange]);
 
+  // 统计只算到今天；日历可以延伸到未来
+  const statsEnd = rangeEnd > todayKeyForRange ? todayKeyForRange : rangeEnd;
   const calendarSourceStats = useMemo(
-    () => buildRangeDays(dailyStats, rangeStart, rangeEnd),
-    [dailyStats, rangeStart, rangeEnd],
+    () => buildRangeDays(dailyStats, rangeStart, statsEnd),
+    [dailyStats, rangeStart, statsEnd],
   );
   const calendarData = useMemo(
-    () => buildRangeCalendar(calendarSourceStats, rangeStart, rangeEnd),
-    [calendarSourceStats, rangeStart, rangeEnd],
+    () => buildRangeCalendar(calendarSourceStats, rangeStart, rangeEnd, todayKeyForRange),
+    [calendarSourceStats, rangeStart, rangeEnd, todayKeyForRange],
   );
   const rangeSummary = useMemo(
     () => summarizeRange(calendarSourceStats),
     [calendarSourceStats],
   );
 
-  // 换范围后滚动到最近的日期（最右侧）
+  // 换范围后滚动到今天（让今天居中）；范围内没有今天则滚到最右
   useEffect(() => {
     const el = calendarScrollRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (!el) return;
+    const todayCell = el.querySelector<HTMLElement>(".stats-day.today");
+    if (todayCell && todayCell.style.visibility !== "hidden") {
+      const box = el.getBoundingClientRect();
+      const cell = todayCell.getBoundingClientRect();
+      el.scrollLeft += cell.left + cell.width / 2 - (box.left + box.width / 2);
+    } else {
+      el.scrollLeft = el.scrollWidth;
+    }
   }, [rangeStart, rangeEnd]);
 
   // 全部书籍时，读取每本书的每日数据，用于范围内各书占比
@@ -373,7 +435,7 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
 
   const rangeTitle = rangePreset.startsWith("year-")
     ? `${rangePreset.slice(5)} 年度总结`
-    : `范围总结（${rangeStart} ~ ${rangeEnd}）`;
+    : `范围总结（${rangeStart} ~ ${statsEnd}）`;
 
   const todayKey = getTodayLocalDateString();
   const todayStat = dailyStats.find((item) => item.date === todayKey) ?? null;
@@ -405,7 +467,6 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
   };
 
   const maxTrendWords = Math.max(...trendStats.map((item) => item.totalWords), 1);
-  const activeCalendarDays = calendarSourceStats.filter((item) => item.sessions > 0);
   const bestDay = rangeSummary.bestDay;
   const averageWords = rangeSummary.averageWords;
   const averageMinutes = rangeSummary.averageMinutes;
@@ -430,6 +491,7 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
       visible: true,
       x: rect.right + 12,
       y: rect.top - 4,
+      anchor: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
     });
     setHoveredDate(date);
     setHoverLoading(true);
@@ -447,6 +509,29 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
       setHoverLoading(false);
     }
   };
+
+  // 浮窗内容变化后测量尺寸：右侧放不下就放到格子左侧，并限制在窗口内
+  useLayoutEffect(() => {
+    const el = hoverTooltipRef.current;
+    const anchor = hoverTooltip.anchor;
+    if (!hoverTooltip.visible || !el || !anchor) return;
+    const margin = 8;
+    const gap = 12;
+    const { width, height } = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let x = anchor.right + gap;
+    if (x + width > vw - margin) x = anchor.left - gap - width;
+    x = Math.max(margin, Math.min(x, vw - margin - width));
+
+    let y = anchor.top - 4;
+    y = Math.max(margin, Math.min(y, vh - margin - height));
+
+    if (x !== hoverTooltip.x || y !== hoverTooltip.y) {
+      setHoverTooltip((prev) => ({ ...prev, x, y }));
+    }
+  }, [hoverTooltip, hoveredLogs, hoverLoading]);
 
   const handleDayMouseLeave = () => {
     setHoverTooltip((prev) => ({
@@ -545,6 +630,15 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
 
           .stats-day.level-4 {
             background: rgba(96, 165, 250, 0.95);
+          }
+
+          .stats-day.future {
+            opacity: 0.45;
+            cursor: default;
+          }
+
+          .stats-day.future:hover {
+            transform: none;
           }
 
           .stats-day.today {
@@ -1021,16 +1115,18 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
                       key={`${colIndex}-${rowIndex}-${item.date}`}
                       className={`stats-day ${getIntensity(item.totalWords)} ${
                         isToday ? "today" : ""
-                      } ${isSelected ? "selected" : ""}`}
+                      } ${isSelected ? "selected" : ""} ${item.isFuture ? "future" : ""}`}
                       style={{
                         gridColumn: colIndex + 2,
                         gridRow: rowIndex + 2,
                         visibility: item.inRange ? "visible" : "hidden",
                       }}
                       onClick={() => {
+                        if (item.isFuture) return;
                         setSelectedDate(item.date);
                       }}
                       onMouseEnter={(e) => {
+                        if (item.isFuture) return;
                         void handleDayMouseEnter(e, item.date);
                       }}
                       onMouseLeave={handleDayMouseLeave}
@@ -1042,13 +1138,17 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
 
             {hoverTooltip.visible ? (
               <div
+                ref={hoverTooltipRef}
                 style={{
                   position: "fixed",
                   left: hoverTooltip.x,
                   top: hoverTooltip.y,
                   zIndex: 50,
                   minWidth: 220,
-                  maxWidth: 320,
+                  maxWidth: "min(320px, calc(100vw - 16px))",
+                  maxHeight: "calc(100vh - 16px)",
+                  overflow: "hidden",
+                  boxSizing: "border-box",
                   border: "1px solid var(--border)",
                   borderRadius: 12,
                   background: "var(--card)",
@@ -1147,7 +1247,7 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
               gap: 12,
             }}
           >
@@ -1195,28 +1295,6 @@ ${formatMinutes(item.totalDurationMs)} 分钟`}
               )}
             </div>
 
-            <div
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 12,
-                background: "var(--btn-bg)",
-                padding: 12,
-              }}
-            >
-              <div style={{ fontSize: 10, color: "var(--text-sub)", marginBottom: 6 }}>
-                所选范围活跃天数
-              </div>
-              <div
-                style={{
-                  fontSize: 22,
-                  lineHeight: 1.1,
-                  fontWeight: 700,
-                  color: "var(--text)",
-                }}
-              >
-                {activeCalendarDays.length}
-              </div>
-            </div>
 
             <div
               style={{
