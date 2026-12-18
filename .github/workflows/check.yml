@@ -1,0 +1,123 @@
+# 只做检查与验证，不发布任何版本（正式发布见 release.yml，仅在推送 v* 标签时运行）。
+name: check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript 类型检查 + 前端生产构建
+        run: npm run build
+
+      - name: Rust 测试（文件读写、路径、字数统计、备份）
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: 打包安装包（只验证，不发布）
+        run: npx tauri build
+
+      - name: 上传安装包（仅供下载试用，7 天后自动删除）
+        uses: actions/upload-artifact@v4
+        with:
+          name: glyph-${{ matrix.name }}-${{ github.sha }}
+          path: |
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.msi
+          retention-days: 7
+          if-no-files-found: error
+
+      # ---------- 以下只在 Windows：启动真实程序（WebView2）做端到端测试 ----------
+
+      - name: 安装 tauri-driver
+        if: runner.os == 'Windows'
+        run: cargo install tauri-driver --locked
+
+      - name: 下载与 WebView2 版本匹配的 msedgedriver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id",
+                  "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id",
+                  "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id"
+          $ver = $null
+          foreach ($k in $keys) {
+            if (Test-Path $k) { $ver = (Get-ItemProperty $k).pv; if ($ver) { break } }
+          }
+          if (-not $ver) { throw '找不到 WebView2 运行时版本' }
+          Write-Host "WebView2 运行时版本：$ver"
+          $zip = Join-Path $env:RUNNER_TEMP 'edgedriver.zip'
+          $ok = $false
+          foreach ($u in "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip",
+                         "https://msedgedriver.azureedge.net/$ver/edgedriver_win64.zip") {
+            try { Invoke-WebRequest $u -OutFile $zip; $ok = $true; break }
+            catch { Write-Host "下载失败：$u（$($_.Exception.Message)）" }
+          }
+          if (-not $ok) { throw "无法下载 msedgedriver $ver" }
+          $dir = Join-Path $env:RUNNER_TEMP 'edgedriver'
+          Expand-Archive $zip -DestinationPath $dir -Force
+          "MSEDGEDRIVER=$(Join-Path $dir 'msedgedriver.exe')" >> $env:GITHUB_ENV
+
+      - name: Windows 端到端测试（真实程序：打字、中文标点、输入法、保存、重命名、删除、滚动）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >
+          node tests/e2e/desktop-smoke.mjs
+          --app src-tauri/target/release/markdown-writer.exe
+          --driver "$env:USERPROFILE\.cargo\bin\tauri-driver.exe"
+          --native-driver "$env:MSEDGEDRIVER"
+          --out e2e-artifacts
+
+      - name: 上传端到端测试截图与报告
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-e2e-${{ github.sha }}
+          path: e2e-artifacts
+          retention-days: 14
+          if-no-files-found: warn

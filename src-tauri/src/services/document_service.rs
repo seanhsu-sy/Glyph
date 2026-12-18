@@ -315,3 +315,152 @@ pub fn rename_document(path: String, new_title: String) -> Result<DocumentItem, 
 
     build_document_item(&new_path)
 }
+
+/// 文件读写测试：CI 在 macOS 与 Windows 上都会跑（路径分隔符、中文文件名、非法字符、长路径等平台差异）
+#[cfg(test)]
+mod fs_tests {
+    use super::*;
+    use crate::services::file_service;
+
+    fn tmp_book(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "glyph-doc-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn s(p: &Path) -> String {
+        p.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn chinese_names_create_list_rename_delete() {
+        let book = tmp_book("crud");
+        let ch = create_document(s(&book), "第一章：开端，序幕".into(), "chapter".into()).unwrap();
+        let ol = create_document(s(&book), "人物设定（主角）".into(), "outline".into()).unwrap();
+        assert_eq!(ch.name, "第一章：开端，序幕.md");
+        assert_eq!(ch.kind, "chapter");
+        assert_eq!(ol.name, "人物设定（主角）.md");
+        assert_eq!(ol.kind, "outline");
+        assert!(Path::new(&ch.path).is_file());
+        assert!(book.join("_outline_人物设定（主角）.md").is_file());
+
+        // 同名再建应报错而不是覆盖
+        assert!(create_document(s(&book), "第一章：开端，序幕".into(), "chapter".into()).is_err());
+
+        let docs = list_documents(s(&book)).unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].kind, "chapter");
+        assert_eq!(docs[1].kind, "outline");
+
+        // 返回的路径能直接再交给后端使用（前端拿到的就是这个字符串）
+        file_service::write_file(&docs[0].path, "正文。").unwrap();
+        assert_eq!(file_service::read_file(&docs[0].path).unwrap(), "正文。");
+
+        let renamed = rename_document(ch.path.clone(), "第一章 新的开始".into()).unwrap();
+        assert!(!Path::new(&ch.path).exists());
+        assert_eq!(fs::read_to_string(&renamed.path).unwrap(), "正文。");
+        let renamed_ol = rename_document(ol.path.clone(), "设定".into()).unwrap();
+        assert!(book.join("_outline_设定.md").is_file(), "大纲改名后应保留前缀");
+        assert_eq!(renamed_ol.kind, "outline");
+
+        delete_document(renamed.path.clone()).unwrap();
+        assert!(!Path::new(&renamed.path).exists());
+        assert!(delete_document(renamed.path).is_err());
+        let _ = fs::remove_dir_all(&book);
+    }
+
+    #[test]
+    fn invalid_filename_chars_are_removed() {
+        let book = tmp_book("invalid");
+        // Windows 文件名不允许 \ / : * ? " < > |；全角标点允许保留
+        let d = create_document(
+            s(&book),
+            "  a/b\\c:d*e?f\"g<h>i|j：？  ".into(),
+            "chapter".into(),
+        )
+        .unwrap();
+        assert_eq!(d.name, "abcdefghij：？.md");
+        assert!(Path::new(&d.path).is_file());
+        assert!(create_document(s(&book), " ?*: ".into(), "chapter".into()).is_err());
+        let _ = fs::remove_dir_all(&book);
+    }
+
+    #[test]
+    fn content_round_trip_and_word_count() {
+        let book = tmp_book("content");
+        let d = create_document(s(&book), "内容".into(), "chapter".into()).unwrap();
+        let text = "# 第一章\r\n\r\n“你好，”她说。……——《书》、（注）！？；：‘引’\r\nEmoji 🎉 与生僻字𠀀。\n";
+        file_service::write_file(&d.path, text).unwrap();
+        // 原样写入、原样读出（含 CRLF 与四字节字符）
+        assert_eq!(file_service::read_file(&d.path).unwrap(), text);
+        let listed = list_documents(s(&book)).unwrap();
+        assert_eq!(listed[0].word_count, count_words(text));
+        // 换行风格不影响字数
+        assert_eq!(count_words(text), count_words(&text.replace("\r\n", "\n")));
+        // ……、—— 每个字符各计 1（与“你好”……—— 计 8 一致）
+        assert_eq!(count_words("，。！？；：“”‘’（）《》、……——"), 19);
+
+        // 文件改写后字数缓存要失效
+        file_service::write_file(&d.path, "一二三").unwrap();
+        assert_eq!(list_documents(s(&book)).unwrap()[0].word_count, 3);
+        file_service::write_file(&d.path, "abc def").unwrap();
+        assert_eq!(list_documents(s(&book)).unwrap()[0].word_count, 2);
+        let _ = fs::remove_dir_all(&book);
+    }
+
+    #[test]
+    fn long_paths_work() {
+        // Windows 传统路径上限 260 字符；书名、章节名都很长时也要能读写
+        let mut book = tmp_book("long");
+        for i in 0..4 {
+            book = book.join(format!("很长的书籍目录名称用来测试路径长度限制第{}层", i).repeat(2));
+        }
+        fs::create_dir_all(&book).unwrap();
+        let title = "长".repeat(120);
+        let d = create_document(s(&book), title.clone(), "chapter".into()).unwrap();
+        assert!(d.path.chars().count() > 260, "path len {}", d.path.chars().count());
+        file_service::write_file(&d.path, "内容。").unwrap();
+        assert_eq!(file_service::read_file(&d.path).unwrap(), "内容。");
+        assert_eq!(list_documents(s(&book)).unwrap()[0].word_count, 3);
+        let r = rename_document(d.path, "短名".into()).unwrap();
+        assert!(Path::new(&r.path).is_file());
+        let _ = fs::remove_dir_all(std::env::temp_dir().join(format!(
+            "glyph-doc-test-long-{}",
+            std::process::id()
+        )));
+    }
+
+    #[test]
+    fn reserved_windows_names_do_not_lose_data() {
+        // Windows 保留设备名（CON、NUL、COM1…）：要么报错，要么真的建成文件并能读回，不能“写成功但文件不存在”
+        let book = tmp_book("reserved");
+        for name in ["CON", "nul", "COM1", "AUX", "LPT1", "PRN"] {
+            match create_document(s(&book), name.into(), "chapter".into()) {
+                Ok(d) => {
+                    file_service::write_file(&d.path, "数据").unwrap_or_else(|e| {
+                        panic!("{}: 创建成功但写入失败: {}", name, e)
+                    });
+                    assert_eq!(
+                        file_service::read_file(&d.path).ok().as_deref(),
+                        Some("数据"),
+                        "{}: 写入后读不回",
+                        name
+                    );
+                    let listed = list_documents(s(&book)).unwrap();
+                    assert!(
+                        listed.iter().any(|x| x.path == d.path),
+                        "{}: 创建成功但列表里没有",
+                        name
+                    );
+                }
+                Err(e) => assert!(!e.is_empty()),
+            }
+        }
+        let _ = fs::remove_dir_all(&book);
+    }
+}

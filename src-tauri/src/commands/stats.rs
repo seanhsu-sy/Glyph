@@ -111,8 +111,20 @@ fn write_log_file(path: &PathBuf, data: &WritingLogFile) -> Result<(), String> {
 
     // 先写临时文件再改名替换：统计读取在后台线程进行，避免读到写了一半的文件
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|e| format!("写入日志文件失败: {}", e))?;
-    fs::rename(&tmp, path).map_err(|e| format!("写入日志文件失败: {}", e))
+    if fs::write(&tmp, &content).is_ok() {
+        // Windows 上杀毒软件刚扫描新文件时改名可能短暂失败（拒绝访问），稍等重试
+        for attempt in 0..5 {
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    // 临时文件方案行不通时退回直接覆盖写入（与旧版本行为相同），保证记录不丢
+    fs::write(path, content).map_err(|e| format!("写入日志文件失败: {}", e))
 }
 
 fn filter_logs_by_book(logs: Vec<WritingLog>, book_id: Option<String>) -> Vec<WritingLog> {
@@ -502,4 +514,31 @@ pub fn get_monthly_stats(
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod log_file_tests {
+    use super::*;
+
+    #[test]
+    fn overwrite_while_another_reader_has_file_open() {
+        // Windows 上目标文件被别的线程打开读取时，替换写入也必须成功、且内容完整
+        let dir = std::env::temp_dir().join(format!("glyph-log-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("writing_logs.json");
+        let empty: WritingLogFile = serde_json::from_str("{\"logs\":[]}").unwrap();
+        write_log_file(&path, &empty).unwrap();
+
+        let reader = fs::File::open(&path).unwrap();
+        let data: WritingLogFile = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        write_log_file(&path, &data).unwrap();
+        drop(reader);
+
+        let back: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(back.get("logs").is_some());
+        assert!(!path.with_extension("json.tmp").exists(), "临时文件应被清理");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
