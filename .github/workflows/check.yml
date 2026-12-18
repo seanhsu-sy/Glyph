@@ -71,50 +71,56 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      # ---------- 以下只在 Windows：启动真实程序（WebView2）做端到端测试 ----------
+  windows-e2e:
+    name: Windows 安装 + 端到端测试
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
 
-      - name: 安装 tauri-driver
-        if: runner.os == 'Windows'
-        run: cargo install tauri-driver --locked
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: 下载与 WebView2 版本匹配的 msedgedriver
-        if: runner.os == 'Windows'
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 下载本次构建的 Windows 安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: glyph-Windows-${{ github.sha }}
+          path: new-build
+
+      - name: 下载上一个正式版安装包（用于升级测试）
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id",
-                  "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id",
-                  "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id"
-          $ver = $null
-          foreach ($k in $keys) {
-            if (Test-Path $k) { $ver = (Get-ItemProperty $k).pv; if ($ver) { break } }
-          }
-          if (-not $ver) { throw '找不到 WebView2 运行时版本' }
-          Write-Host "WebView2 运行时版本：$ver"
-          $zip = Join-Path $env:RUNNER_TEMP 'edgedriver.zip'
-          $ok = $false
-          foreach ($u in "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip",
-                         "https://msedgedriver.azureedge.net/$ver/edgedriver_win64.zip") {
-            try { Invoke-WebRequest $u -OutFile $zip; $ok = $true; break }
-            catch { Write-Host "下载失败：$u（$($_.Exception.Message)）" }
-          }
-          if (-not $ok) { throw "无法下载 msedgedriver $ver" }
-          $dir = Join-Path $env:RUNNER_TEMP 'edgedriver'
-          Expand-Archive $zip -DestinationPath $dir -Force
-          "MSEDGEDRIVER=$(Join-Path $dir 'msedgedriver.exe')" >> $env:GITHUB_ENV
+          $tag = gh release list -R $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName'
+          Write-Host "上一个正式版：$tag"
+          gh release download $tag -R $env:GITHUB_REPOSITORY -p '*-setup.exe' -D old-build
 
-      - name: Windows 端到端测试（真实程序：打字、中文标点、输入法、保存、重命名、删除、滚动）
-        if: runner.os == 'Windows'
+      - name: 先装旧版，再用新安装包升级
         shell: pwsh
-        run: >
-          node tests/e2e/desktop-smoke.mjs
-          --app src-tauri/target/release/markdown-writer.exe
-          --driver "$env:USERPROFILE\.cargo\bin\tauri-driver.exe"
-          --native-driver "$env:MSEDGEDRIVER"
-          --out e2e-artifacts
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $setup = Get-ChildItem new-build -Recurse -Filter '*-setup.exe' | Select-Object -First 1
+          $old = Get-ChildItem old-build -Filter '*-setup.exe' | Select-Object -First 1
+          ./tests/e2e/windows-install.ps1 -Action install -Setup $setup.FullName -OldSetup $old.FullName -ExpectVersion $version
+
+      - name: 端到端测试（已安装的程序：打字、中文标点、输入法、保存、重命名、删除、滚动、搜索）
+        shell: pwsh
+        run: node tests/e2e/desktop-smoke.mjs --app "$env:GLYPH_EXE" --out e2e-artifacts
+
+      - name: 静默卸载，确认用户的书与统计数据保留
+        shell: pwsh
+        run: ./tests/e2e/windows-install.ps1 -Action uninstall
 
       - name: 上传端到端测试截图与报告
-        if: always() && runner.os == 'Windows'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-e2e-${{ github.sha }}

@@ -1,8 +1,10 @@
-// Glyph 桌面端端到端测试：启动真实打包出来的程序（Windows 上是 WebView2 + Rust 后端），
-// 通过 WebDriver（tauri-driver → msedgedriver）像用户一样点击、打字、保存，再直接检查磁盘上的文件。
+// Glyph 桌面端端到端测试：启动真实程序（Windows 上是 WebView2 + Rust 后端），
+// 通过 Chrome DevTools 协议（CDP）像用户一样点击、打字、保存，再直接检查磁盘上的文件。
 //
-// 只用 Node 自带模块，不引入依赖。CI（.github/workflows/check.yml）在 Windows 上运行：
-//   node tests/e2e/desktop-smoke.mjs --app <exe> --driver <tauri-driver> --native-driver <msedgedriver> --out <目录>
+// 用 WebView2 官方支持的环境变量 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 打开调试端口，
+// 不依赖 tauri-driver / msedgedriver（它们找不到 Tauri 自定义数据目录里的调试端口文件）。
+// 只用 Node 22 自带模块（含全局 WebSocket），不引入依赖。CI（.github/workflows/check.yml）在 Windows 上运行：
+//   node tests/e2e/desktop-smoke.mjs --app <已安装的 Glyph.exe> --out <目录>
 //
 // 注意：会在当前用户的 文档/GlyphBooks 下创建测试书，只应在 CI 这类一次性环境里运行。
 
@@ -19,8 +21,7 @@ const args = Object.fromEntries(
 );
 const APP = path.resolve(args.app ?? "");
 const OUT = path.resolve(args.out ?? "e2e-artifacts");
-const PORT = 4444;
-const BASE = `http://127.0.0.1:${PORT}`;
+const PORT = 9333; // WebView2 远程调试端口
 fs.mkdirSync(OUT, { recursive: true });
 
 if (!fs.existsSync(APP)) {
@@ -82,60 +83,116 @@ function countWords(text) {
   return count;
 }
 
-// ---------- WebDriver 客户端 ----------
-let sid = null;
-const ELEM = "element-6066-11e4-a52e-4f735466cecf";
+// ---------- CDP 客户端 ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ws = null;
+let msgId = 0;
+const pending = new Map();
 
-async function wd(method, p, body) {
-  const res = await fetch(BASE + p, {
-    method,
-    headers: { "content-type": "application/json; charset=utf-8" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+async function connect(wsUrl) {
+  ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error(`无法连接 ${wsUrl}`));
   });
-  const text = await res.text();
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`${method} ${p}: HTTP ${res.status} ${text.slice(0, 300)}`);
-  }
-  if (!res.ok || json?.value?.error) {
-    throw new Error(`${method} ${p}: ${JSON.stringify(json.value).slice(0, 600)}`);
-  }
-  return json.value;
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data.toString());
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(`${msg.error.message} ${msg.error.data ?? ""}`));
+      else resolve(msg.result);
+    }
+  };
 }
-const S = (p) => `/session/${sid}${p}`;
-const js = (script, ...a) => wd("POST", S("/execute/sync"), { script, args: a });
-const click = (el) => wd("POST", S(`/element/${el[ELEM]}/click`), {});
-const typeInto = (el, text) => wd("POST", S(`/element/${el[ELEM]}/value`), { text });
-const keys = (...seq) =>
-  wd("POST", S("/actions"), {
-    actions: [{ type: "key", id: "kb", actions: seq }],
-  }).then(() => wd("DELETE", S("/actions")));
-const CTRL = "";
-const SHIFT = "";
-const ENTER = "";
-const BACKSPACE = "";
-const END = "";
-const ESC = "";
-const chord = (...ks) => [
-  ...ks.map((k) => ({ type: "keyDown", value: k })),
-  ...[...ks].reverse().map((k) => ({ type: "keyUp", value: k })),
-];
-const press = (k, n = 1) => keys(...Array.from({ length: n }, () => chord(k)).flat());
 
-async function cdp(cmd, params) {
-  // msedgedriver 的厂商前缀是 ms；万一不支持再试 goog
-  let last;
-  for (const vendor of ["ms", "goog"]) {
-    try {
-      return await wd("POST", S(`/${vendor}/cdp/execute`), { cmd, params });
-    } catch (e) {
-      last = e;
+function cdp(method, params = {}) {
+  const id = ++msgId;
+  ws.send(JSON.stringify({ id, method, params }));
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    setTimeout(() => {
+      if (pending.delete(id)) reject(new Error(`CDP ${method} 超时`));
+    }, 60000);
+  });
+}
+
+/** 在页面里执行函数体（可用 arguments[i] 取参数），返回可序列化的结果 */
+async function js(body, ...a) {
+  const r = await cdp("Runtime.evaluate", {
+    expression: `(function(){${body}}).apply(null, ${JSON.stringify(a)})`,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (r.exceptionDetails) {
+    throw new Error(`页面脚本出错：${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+  }
+  return r.result.value;
+}
+
+/** 元素定位器：一段返回元素的函数体 + 参数；在页面里找到后取中心点坐标 */
+const loc = (body, ...a) => ({ body, a });
+async function center(l) {
+  const p = await js(
+    `const e = (function(){${l.body}}).apply(null, arguments[0]);
+     if (!e) return null;
+     e.scrollIntoView({ block: "nearest" });
+     const r = e.getBoundingClientRect();
+     return { x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 10) };`,
+    l.a,
+  );
+  if (!p) throw new Error(`找不到元素：${l.body.slice(0, 120)} ${JSON.stringify(l.a)}`);
+  return p;
+}
+async function click(l, button = "left") {
+  const { x, y } = await center(l);
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: 1 });
+}
+
+// 按键：Windows 虚拟键码
+const KEY = {
+  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+  Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
+  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+};
+const CTRL = 2;
+async function press(name, n = 1, modifiers = 0) {
+  const k =
+    KEY[name] ??
+    { key: name, code: `Key${name.toUpperCase()}`, windowsVirtualKeyCode: name.toUpperCase().charCodeAt(0), text: name };
+  for (let i = 0; i < n; i++) {
+    const down = { type: modifiers ? "rawKeyDown" : "keyDown", modifiers, ...k };
+    if (modifiers) delete down.text;
+    await cdp("Input.dispatchKeyEvent", down);
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", modifiers, key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode });
+  }
+}
+const ctrl = (name) => press(name, 1, CTRL);
+
+/** 逐字输入：ASCII 字符发真实按键事件；中文与全角标点像输入法上屏一样插入文字 */
+async function typeText(text) {
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x20 && c < 0x7f) {
+      const upper = ch.toUpperCase();
+      const isLetter = /[a-z]/i.test(ch);
+      const isDigit = /[0-9]/.test(ch);
+      await cdp("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: ch,
+        text: ch,
+        unmodifiedText: ch,
+        code: isLetter ? `Key${upper}` : isDigit ? `Digit${ch}` : ch === " " ? "Space" : "",
+        windowsVirtualKeyCode: isLetter ? upper.charCodeAt(0) : isDigit ? c : ch === " " ? 32 : 0,
+      });
+      await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+    } else {
+      await cdp("Input.insertText", { text: ch });
     }
   }
-  throw last;
 }
 
 async function waitFor(desc, fn, timeout = 20000, interval = 100) {
@@ -155,19 +212,18 @@ async function waitFor(desc, fn, timeout = 20000, interval = 100) {
 
 async function screenshot(name) {
   try {
-    const b64 = await wd("GET", S("/screenshot"));
-    fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(b64, "base64"));
+    const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(data, "base64"));
   } catch (e) {
     console.log(`  （截图 ${name} 失败：${e.message}）`);
   }
 }
 
 // ---------- 页面内查询 ----------
-const rowButton = (prefix) =>
-  js(
-    `return [...document.querySelectorAll("button")].find((b) => (b.title || "").startsWith(arguments[0])) || null;`,
-    prefix,
-  );
+const ROW_BODY = `return [...document.querySelectorAll("button")].find((b) => (b.title || "").startsWith(arguments[0])) || null;`;
+const rowButton = (prefix) => loc(ROW_BODY, prefix);
+const hasRow = (prefix) => js(`return !!(function(){${ROW_BODY}}).apply(null, arguments);`, prefix);
+const CM = loc(`return document.querySelector(".cm-content");`);
 const rowInfo = (prefix) =>
   js(
     `const b = [...document.querySelectorAll("button")].find((x) => (x.title || "").startsWith(arguments[0]));
@@ -230,27 +286,40 @@ async function main() {
   seed();
   console.log(`测试书：${BOOK_DIR}（${FILLER + 1} 章 + 1 大纲，含 ${LONG_CHARS} 字单章）`);
 
-  const driver = spawn(args.driver, ["--port", String(PORT), "--native-driver", args["native-driver"]], {
+  const t0 = Date.now();
+  const app = spawn(APP, [], {
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const driverLog = fs.createWriteStream(path.join(OUT, "tauri-driver.log"));
-  driver.stdout.pipe(driverLog);
-  driver.stderr.pipe(driverLog);
-  await waitFor("tauri-driver 启动", async () => (await fetch(`${BASE}/status`)).ok, 30000, 300);
+  const appLog = fs.createWriteStream(path.join(OUT, "app.log"));
+  app.stdout.pipe(appLog);
+  app.stderr.pipe(appLog);
+  let exited = null;
+  app.on("exit", (code) => (exited = code));
 
   try {
-    const t0 = Date.now();
-    const session = await wd("POST", "/session", {
-      capabilities: { alwaysMatch: { "tauri:options": { application: APP } } },
-    });
-    sid = session.sessionId;
-    console.log(`会话已建立（${Date.now() - t0}ms），浏览器：${session.capabilities?.browserName} ${session.capabilities?.browserVersion}`);
-    fs.writeFileSync(path.join(OUT, "capabilities.json"), JSON.stringify(session.capabilities, null, 2));
-
+    const target = await waitFor(
+      "WebView2 调试端口出现页面",
+      async () => {
+        if (exited !== null) throw new Error(`程序已退出，退出码 ${exited}`);
+        const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+        return list.find((t) => t.type === "page" && t.webSocketDebuggerUrl) ?? null;
+      },
+      60000,
+      300,
+    );
+    const version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json();
+    console.log(`已连接（${Date.now() - t0}ms）：${version.Browser}，页面 ${target.url}`);
+    fs.writeFileSync(path.join(OUT, "webview2.json"), JSON.stringify({ version, target }, null, 2));
+    await connect(target.webSocketDebuggerUrl);
+    await cdp("Page.enable");
+    await cdp("Runtime.enable");
     await run();
   } finally {
-    if (sid) await wd("DELETE", S("")).catch(() => {});
-    driver.kill();
+    try {
+      ws?.close();
+    } catch {}
+    app.kill();
   }
 }
 
@@ -260,17 +329,15 @@ async function run() {
     await js(`window.__errs = [];
       addEventListener("error", (e) => __errs.push(String(e.message)));
       addEventListener("unhandledrejection", (e) => __errs.push(String(e.reason && (e.reason.message || e.reason))));`);
-    const rect = await wd("GET", S("/window/rect"));
+    const size = await js(`return innerWidth + "x" + innerHeight;`);
     await screenshot("01_书库");
-    return { window: `${rect.width}x${rect.height}` };
+    return { viewport: size };
   });
 
   await step(`打开测试书（${FILLER + 1} 章）`, async () => {
     const t0 = Date.now();
-    await click(
-      await js(`return [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === "继续码字");`),
-    );
-    await waitFor("侧栏出现章节", () => rowButton("第0001章 开端"), 60000);
+    await click(loc(`return [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === "继续码字");`));
+    await waitFor("侧栏出现章节", () => hasRow("第0001章 开端"), 60000);
     return { openMs: Date.now() - t0 };
   });
 
@@ -287,11 +354,8 @@ async function run() {
     expect(info.scrollHeight > info.clientHeight * 5, `侧栏内容高度异常：${JSON.stringify(info)}`);
     await startFrames();
     for (let i = 0; i < 400; i++) {
-      await wd("POST", S("/actions"), {
-        actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", x: info.x, y: info.y, deltaX: 0, deltaY: 3000, duration: 0 }] }],
-      });
-      const done = await js(`const el = window.__sidebar; return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;`);
-      if (done) break;
+      await cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x: info.x, y: info.y, deltaX: 0, deltaY: 3000 });
+      if (await js(`const el = window.__sidebar; return el.scrollTop + el.clientHeight >= el.scrollHeight - 2;`)) break;
     }
     const frames = await stopFrames();
     const end = await js(`
@@ -308,7 +372,7 @@ async function run() {
   });
 
   await step("打开第0001章", async () => {
-    await click(await rowButton("第0001章 开端"));
+    await click(rowButton("第0001章 开端"));
     await waitFor("编辑器显示第一章内容", async () => (await editorText())?.includes("原有正文"));
   });
 
@@ -318,16 +382,15 @@ async function run() {
   let expected = ORIGINAL_1;
 
   await step("键盘输入英文、数字、中文与中文标点", async () => {
-    const cm = await js(`return document.querySelector(".cm-content");`);
-    await click(cm);
-    await keys(...chord(CTRL, END));
-    await press(ENTER);
-    await typeInto(cm, typedAscii);
-    await typeInto(cm, typedCjk);
+    await click(CM);
+    await ctrl("End");
+    await press("Enter");
+    await typeText(typedAscii);
+    await typeText(typedCjk);
     expected += "\n" + typedAscii + typedCjk;
-    const doc = await waitFor("编辑器内容与输入一致", async () => ((await editorDoc()) === expected ? true : null), 5000).catch(async () => null);
+    const ok = await waitFor("编辑器内容与输入一致", async () => (await editorDoc()) === expected, 5000).catch(() => false);
     const actual = await editorDoc();
-    expect(doc, `编辑器内容不一致\n期望末尾：${JSON.stringify(expected.slice(-60))}\n实际末尾：${JSON.stringify((actual ?? "").slice(-60))}`);
+    expect(ok, `编辑器内容不一致\n期望末尾：${JSON.stringify(expected.slice(-60))}\n实际末尾：${JSON.stringify((actual ?? "").slice(-60))}`);
     const row = await rowInfo("第0001章 开端");
     expect(row.name.endsWith(" *"), `输入后侧栏应显示未保存标记 *，实际：${row.name}`);
   });
@@ -342,25 +405,25 @@ async function run() {
     await cdp("Input.insertText", { text: "，" });
     await cdp("Input.insertText", { text: "。" });
     expected += "你好，。";
-    await sleep(300);
+    const ok = await waitFor("组合输入上屏", async () => (await editorDoc()) === expected, 3000).catch(() => false);
     const actual = await editorDoc();
-    expect(actual === expected, `组合输入后内容不一致\n期望末尾：${JSON.stringify(expected.slice(-30))}\n实际末尾：${JSON.stringify((actual ?? "").slice(-30))}`);
+    expect(ok, `组合输入后内容不一致\n期望末尾：${JSON.stringify(expected.slice(-30))}\n实际末尾：${JSON.stringify((actual ?? "").slice(-30))}`);
   });
 
   await step("退格与撤销（Ctrl+Z）", async () => {
     await sleep(700); // 与前面的输入分成不同的撤销组
-    await press(BACKSPACE, 3);
+    await press("Backspace", 3);
     const afterBs = await editorDoc();
     expect(afterBs === expected.slice(0, -3), `退格 3 次后内容不对：${JSON.stringify(afterBs?.slice(-20))}`);
     await sleep(700);
-    await keys(...chord(CTRL, "z"));
+    await ctrl("z");
     await sleep(200);
     const afterUndo = await editorDoc();
     expect(afterUndo === expected, `撤销后内容不对：${JSON.stringify(afterUndo?.slice(-20))}`);
   });
 
   await step("Ctrl+S 保存并核对磁盘文件", async () => {
-    await keys(...chord(CTRL, "s"));
+    await ctrl("s");
     await waitFor("未保存标记消失", async () => !(await rowInfo("第0001章 开端")).name.endsWith(" *"), 10000);
     const disk = readDisk("第0001章 开端.md");
     expect(disk === expected, `磁盘内容与编辑器不一致\n期望末尾：${JSON.stringify(expected.slice(-40))}\n磁盘末尾：${JSON.stringify(disk.slice(-40))}`);
@@ -372,21 +435,20 @@ async function run() {
   });
 
   await step("自动保存（停止输入 1 秒后）", async () => {
-    await typeInto(await js(`return document.querySelector(".cm-content");`), "自动保存");
+    await typeText("自动保存");
     expected += "自动保存";
     await waitFor("磁盘出现自动保存的内容", async () => readDisk("第0001章 开端.md") === expected, 10000);
   });
 
   await step("切换章节再切回，内容保持", async () => {
-    await click(await rowButton("第0002章 旧名"));
+    await click(rowButton("第0002章 旧名"));
     await waitFor("打开第二章", async () => (await editorText())?.includes("第二章正文"));
-    await click(await rowButton("第0001章 开端"));
+    await click(rowButton("第0001章 开端"));
     await waitFor("切回第一章", async () => (await editorDoc()) === expected);
-    // 连续切换计时
     const times = [];
     for (let i = 4; i < 24; i++) {
       const t = Date.now();
-      await click(await rowButton(`第${pad(i)}章 填充`));
+      await click(rowButton(`第${pad(i)}章 填充`));
       await waitFor(`打开第${i}章`, async () => (await editorText())?.includes(`填充正文${i}。`), 10000, 20);
       times.push(Date.now() - t);
     }
@@ -396,84 +458,73 @@ async function run() {
 
   await step(`超长单章（${LONG_CHARS / 10000} 万字）打开、输入、保存`, async () => {
     const t0 = Date.now();
-    await click(await rowButton("第0000章 超长单章"));
+    await click(rowButton("第0000章 超长单章"));
     await waitFor("打开超长单章", async () => (await editorText())?.includes("超长单章"), 30000);
     const openMs = Date.now() - t0;
-    const cm = await js(`return document.querySelector(".cm-content");`);
-    await click(cm);
-    await keys(...chord(CTRL, END));
+    await click(CM);
+    await ctrl("End");
     await startFrames();
     const t1 = Date.now();
-    for (let i = 0; i < 10; i++) await typeInto(cm, "长文末尾输入测试。");
+    const chunk = "长文末尾输入测试。";
+    for (let i = 0; i < 10; i++) await typeText(chunk);
     const typeMs = Date.now() - t1;
     const frames = await stopFrames();
-    await keys(...chord(CTRL, "s"));
-    await waitFor("超长单章保存到磁盘", async () => readDisk("第0000章 超长单章.md").endsWith("长文末尾输入测试。".repeat(10)), 15000);
+    await ctrl("s");
+    await waitFor("超长单章保存到磁盘", async () => readDisk("第0000章 超长单章.md").endsWith(chunk.repeat(10)), 15000);
     expect(frames.maxMs < 1000, `输入时出现 ${frames.maxMs}ms 的卡顿`);
     return { openMs, typeMs, ...frames };
   });
 
   await step("右键菜单重命名（中文名，含 Windows 不允许的字符）", async () => {
-    const btn = await rowButton("第0002章 旧名");
-    await wd("POST", S("/actions"), {
-      actions: [{
-        type: "pointer", id: "mouse", parameters: { pointerType: "mouse" },
-        actions: [
-          { type: "pointerMove", origin: btn, x: 0, y: 0, duration: 0 },
-          { type: "pointerDown", button: 2 },
-          { type: "pointerUp", button: 2 },
-        ],
-      }],
-    });
-    await wd("DELETE", S("/actions"));
-    const item = await waitFor("出现右键菜单", () =>
-      js(`const m = document.querySelector('[role="menu"]'); return m ? [...m.querySelectorAll("button")].find((b) => b.textContent.trim() === "重命名") || null : null;`));
-    await click(item);
-    const input = await waitFor("出现重命名输入框", () => js(`return document.activeElement && document.activeElement.tagName === "INPUT" ? document.activeElement : null;`));
-    await keys(...chord(CTRL, "a"));
-    await typeInto(input, "第0002章 新名：测试?*");
-    await press(ENTER);
+    await click(rowButton("第0002章 旧名"), "right");
+    await waitFor("出现右键菜单", () => js(`return !!document.querySelector('[role="menu"]');`));
+    await click(loc(`return [...document.querySelector('[role="menu"]').querySelectorAll("button")].find((b) => b.textContent.trim() === "重命名");`));
+    await waitFor("出现重命名输入框", () => js(`return document.activeElement && document.activeElement.tagName === "INPUT";`));
+    await ctrl("a");
+    await typeText("第0002章 新名：测试?*");
+    await press("Enter");
     // ? * 在 Windows 文件名里不允许，后端会去掉；全角冒号保留
     const newName = "第0002章 新名：测试.md";
     await waitFor("磁盘上出现新文件名", async () => fs.existsSync(path.join(BOOK_DIR, newName)), 10000);
     expect(!fs.existsSync(path.join(BOOK_DIR, "第0002章 旧名.md")), "旧文件还在");
     expect(readDisk(newName) === "# 第二章\n\n第二章正文。\n", "重命名后内容变了");
-    await waitFor("侧栏显示新名字", () => rowButton("第0002章 新名：测试"));
-    await press(ESC);
+    await waitFor("侧栏显示新名字", () => hasRow("第0002章 新名：测试"));
   });
 
   await step("删除章节（删除 → 确认）", async () => {
-    const del = () =>
-      js(`const b = [...document.querySelectorAll("button")].find((x) => (x.title || "").startsWith("第0003章 待删除"));
-          const row = b && b.closest("[data-drop-key]");
-          return row ? [...row.querySelectorAll("button")].find((x) => ["删除", "确认"].includes(x.textContent.trim())) : null;`);
-    await click(await del());
-    await waitFor("按钮变成「确认」", async () => (await js(`return arguments[0].textContent.trim();`, await del())) === "确认");
-    await click(await del());
+    const del = loc(`const b = [...document.querySelectorAll("button")].find((x) => (x.title || "").startsWith("第0003章 待删除"));
+      const row = b && b.closest("[data-drop-key]");
+      return row ? [...row.querySelectorAll("button")].find((x) => ["删除", "确认"].includes(x.textContent.trim())) : null;`);
+    await click(del);
+    await waitFor("按钮变成「确认」", () =>
+      js(`return [...document.querySelectorAll("[data-drop-key]")].some((r) => (r.textContent || "").includes("第0003章 待删除") && [...r.querySelectorAll("button")].some((b) => b.textContent.trim() === "确认"));`));
+    await click(del);
     await waitFor("磁盘文件被删除", async () => !fs.existsSync(path.join(BOOK_DIR, "第0003章 待删除.md")), 10000);
-    await waitFor("侧栏不再显示", async () => !(await rowButton("第0003章 待删除")));
+    await waitFor("侧栏不再显示", async () => !(await hasRow("第0003章 待删除")));
   });
 
   await step("打开大纲", async () => {
-    await click(await rowButton("人物设定"));
+    await click(rowButton("人物设定"));
     await waitFor("编辑器显示大纲", async () => (await editorText())?.includes("主角：林夏"));
   });
 
   await step("全书搜索（中文关键词）", async () => {
-    const byText = (t) => js(`return [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === arguments[0]) || null;`, t);
-    let open = await byText("搜索");
-    if (!open) {
-      await click(await waitFor("工具栏「工具」按钮", () => byText("工具")));
-      open = await waitFor("工具面板「搜索」按钮", () => byText("搜索"));
+    const byText = (t) => loc(`return [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === arguments[0]) || null;`, t);
+    const exists = (t) => js(`return [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === arguments[0]);`, t);
+    if (!(await exists("搜索"))) {
+      await click(byText("工具"));
+      await waitFor("工具面板「搜索」按钮", () => exists("搜索"));
     }
-    await click(open);
-    const box = await waitFor("出现搜索框", () => js(`return document.querySelector('input[placeholder="搜索当前书内全文…"]');`));
-    await click(box);
-    await typeInto(box, "填充正文");
+    await click(byText("搜索"));
+    const BOX = loc(`return document.querySelector('input[placeholder="搜索当前书内全文…"]');`);
+    await waitFor("出现搜索框", () => js(`return !!document.querySelector('input[placeholder="搜索当前书内全文…"]');`));
+    await click(BOX);
+    await typeText("填充正文");
     const text = await waitFor("出现搜索结果", async () => {
       const t = await bodyText();
       return /共 \d+ 个文档命中/.test(t) ? t.match(/共 \d+ 个文档命中/)[0] : null;
     }, 30000);
+    await screenshot("04_搜索");
     return { result: text };
   });
 
@@ -495,7 +546,7 @@ const report = { platform: `${os.type()} ${os.release()} ${os.arch()}`, totalMs:
 fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
 console.log(`\n结果：${report.passed} 通过，${report.failed} 失败（${report.platform}）`);
 if (process.env.GITHUB_STEP_SUMMARY) {
-  const lines = ["## Windows 端到端测试（真实程序 + WebView2）", "", "| 用例 | 结果 | 耗时 | 详情 |", "|---|---|---|---|"];
+  const lines = [`## 端到端测试（真实程序）— ${report.platform}`, "", "| 用例 | 结果 | 耗时 | 详情 |", "|---|---|---|---|"];
   for (const r of results) {
     const { name, ok, ms, error, ...rest } = r;
     lines.push(`| ${name} | ${ok ? "✅" : "❌"} | ${ms ?? ""}ms | ${(error ?? JSON.stringify(rest)).replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
