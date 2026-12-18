@@ -500,10 +500,13 @@ async function run() {
       js(`return [...document.querySelectorAll("[data-drop-key]")].some((r) => (r.textContent || "").includes("第0003章 待删除") && [...r.querySelectorAll("button")].some((b) => b.textContent.trim() === "确认"));`));
     await click(del);
     await waitFor("磁盘文件被删除", async () => !fs.existsSync(path.join(BOOK_DIR, "第0003章 待删除.md")), 10000);
-    await waitFor("侧栏不再显示", async () => !(await hasRow("第0003章 待删除")));
+    // 删除后会重新读取整本书，期间侧栏显示「读取中…」：等列表重新出现，再确认被删的章节不在了
+    await waitFor("侧栏重新加载完成", () => hasRow("第0001章 开端"), 20000);
+    expect(!(await hasRow("第0003章 待删除")), "删除后侧栏仍显示该章节");
   });
 
   await step("打开大纲", async () => {
+    await waitFor("侧栏显示大纲", () => hasRow("人物设定"), 20000);
     await click(rowButton("人物设定"));
     await waitFor("编辑器显示大纲", async () => (await editorText())?.includes("主角：林夏"));
   });
