@@ -4,7 +4,7 @@ use crate::services::document_service;
 use crate::services::document_service::DocumentItem;
 use crate::services::outline_order_service;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_documents(book_path: String) -> Result<Vec<DocumentItem>, String> {
     document_service::list_documents(book_path)
 }
@@ -28,7 +28,7 @@ pub fn rename_document(path: String, new_title: String) -> Result<DocumentItem, 
     document_service::rename_document(path, new_title)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_chapter_layout(
     book_path: String,
     chapter_paths: Vec<String>,
@@ -41,7 +41,7 @@ pub fn save_chapter_layout(book_path: String, layout: ChapterLayout) -> Result<(
     chapter_layout_service::save_chapter_layout(book_path, layout)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_outline_order(
     book_path: String,
     outline_paths: Vec<String>,

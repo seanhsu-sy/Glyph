@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
 import { useEditorStore } from "../../../app/store/editorStore";
+import { useEditorContentSnapshot } from "../../editor/hooks/useEditorContentSnapshot";
 import { getMarkdownEditorHandle } from "../../editor/components/MarkdownEditor";
 import { extractTags } from "../../editor/hooks/useEditorActions";
 
@@ -104,8 +105,12 @@ function groupReferencesByKeyword(items: ReferenceItem[]) {
   return grouped;
 }
 
+/** 每个关键词最多列出的命中条数（长章节里常用词可能有上万处） */
+const MAX_ITEMS_PER_KEYWORD = 50;
+
 export function ReferencesPanel() {
-  const content = useEditorStore((s) => s.content);
+  // 用节流快照：长章节全文扫描较重，不必每输入一个字就重算一遍
+  const { content } = useEditorContentSnapshot();
   // 标签只在本面板打开时按需提取，不在每次输入时全文扫描
   const tags = useMemo(() => extractTags(content), [content]);
   const setActiveBlockIndex = useEditorStore((s) => s.setActiveBlockIndex);
@@ -148,7 +153,7 @@ export function ReferencesPanel() {
               gap: 6,
             }}
           >
-            {grouped[keyword].map((item, i) => (
+            {grouped[keyword].slice(0, MAX_ITEMS_PER_KEYWORD).map((item, i) => (
               <div
                 key={`${keyword}-${item.index}-${i}`}
                 onClick={() => {
@@ -165,9 +170,16 @@ export function ReferencesPanel() {
                   color: "#222",
                 }}
               >
-                {item.excerpt}
+                {item.excerpt.length > 160
+                  ? `${item.excerpt.slice(0, 160)}…`
+                  : item.excerpt}
               </div>
             ))}
+            {grouped[keyword].length > MAX_ITEMS_PER_KEYWORD ? (
+              <div style={{ fontSize: 12, color: "#888" }}>
+                另有 {grouped[keyword].length - MAX_ITEMS_PER_KEYWORD} 处未列出
+              </div>
+            ) : null}
           </div>
         </div>
       ))}

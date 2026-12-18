@@ -3,7 +3,7 @@ use crate::services::book_service::BookItem;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_books() -> Result<Vec<BookItem>, String> {
     book_service::list_books()
 }
@@ -33,7 +33,7 @@ pub fn clear_book_cover(book_folder_path: String) -> Result<(), String> {
     book_service::clear_book_cover(book_folder_path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_book_cover_data_url(book_folder_path: String) -> Result<Option<String>, String> {
     book_service::get_cover_data_url(book_folder_path)
 }

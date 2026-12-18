@@ -58,6 +58,7 @@ import {
 import { ChapterLibraryPanel } from "../features/library/components/ChapterLibraryPanel";
 import type { ChapterLibraryPanelHandle } from "../features/library/components/ChapterLibraryPanel";
 import { OutlineDocList } from "../features/library/components/OutlineDocList";
+import { useSidebarRowStore } from "../features/library/sidebarRowStore";
 import type { OutlineDocListHandle } from "../features/library/components/OutlineDocList";
 import { resolveWritingTarget } from "../shared/lib/writingTarget";
 import { isPathInBook } from "../shared/lib/bookPath";
@@ -100,27 +101,29 @@ function escapeRegExp(text: string): string {
 }
 
 function buildSnippet(content: string, query: string): string {
-  const normalizedContent = content.replace(/\s+/g, " ").trim();
   const normalizedQuery = query.trim();
-  if (!normalizedContent || !normalizedQuery) return "";
+  if (!normalizedQuery) return "";
 
-  const lowerContent = normalizedContent.toLowerCase();
-  const lowerQuery = normalizedQuery.toLowerCase();
-  const index = lowerContent.indexOf(lowerQuery);
-
+  // 只截取命中位置附近的一小段再整理空白：章节可能有几百万字，不能整篇处理
+  const index = content.search(new RegExp(escapeRegExp(normalizedQuery), "i"));
   if (index === -1) {
-    return normalizedContent.slice(0, 100);
+    return content.slice(0, 400).replace(/\s+/g, " ").trim().slice(0, 100);
   }
 
-  const start = Math.max(0, index - 24);
-  const end = Math.min(
-    normalizedContent.length,
-    index + normalizedQuery.length + 56,
-  );
-  const prefix = start > 0 ? "…" : "";
-  const suffix = end < normalizedContent.length ? "…" : "";
+  const windowStart = Math.max(0, index - 120);
+  const windowEnd = Math.min(content.length, index + normalizedQuery.length + 240);
+  let before = content.slice(windowStart, index).replace(/\s+/g, " ");
+  let after = content
+    .slice(index + normalizedQuery.length, windowEnd)
+    .replace(/\s+/g, " ");
+  if (windowStart === 0) before = before.trimStart();
+  if (windowEnd === content.length) after = after.trimEnd();
 
-  return `${prefix}${normalizedContent.slice(start, end)}${suffix}`;
+  const prefix = windowStart > 0 || before.length > 24 ? "…" : "";
+  const suffix = windowEnd < content.length || after.length > 56 ? "…" : "";
+  const hit = content.slice(index, index + normalizedQuery.length);
+
+  return `${prefix}${before.slice(-24)}${hit}${after.slice(0, 56)}${suffix}`;
 }
 
 function renderHighlightedText(
@@ -170,10 +173,21 @@ const DEFAULT_LIBRARY_W = 280;
 const MAX_LIBRARY_W = 560;
 const TAB_GROUP_COLORS = ["#6d8cff", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#ec4899"];
 const SPLIT_DIVIDER_W = 6;
+/** 搜索结果最多渲染的条数（全书上千章、常用字搜索时避免一次渲染上千条） */
+const SEARCH_RESULT_LIMIT = 200;
 
 function fileNameFromDiskPath(path: string): string {
   const parts = path.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || "Untitled.md";
+}
+
+/** 返回引用永远不变的函数，调用时执行最近一次渲染传入的 fn（用于传给 memo 子组件） */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R) {
+  const ref = useRef(fn);
+  useLayoutEffect(() => {
+    ref.current = fn;
+  });
+  return useCallback((...args: A) => ref.current(...args), []);
 }
 
 export function EditorPage({
@@ -390,6 +404,18 @@ export function EditorPage({
   useEffect(() => {
     void refreshAllBooks();
   }, [book.id, refreshAllBooks]);
+  // 书很多时，下拉选项不必随写页每次刷新重建
+  const bookSwitchOptions = useMemo(
+    () =>
+      (allBooks.some((b) => b.id === book.id) ? allBooks : [book, ...allBooks]).map(
+        (b) => (
+          <option key={b.id} value={b.id}>
+            {b.title}
+          </option>
+        ),
+      ),
+    [allBooks, book],
+  );
   const editorSplitRef = useRef<HTMLDivElement>(null);
   const draggingSplitRef = useRef(false);
   const draggingLibraryRef = useRef(false);
@@ -622,6 +648,16 @@ export function EditorPage({
     refSidebarActivePath,
     refWordCount,
   ]);
+
+  // 章节栏各行的高亮 / 未保存标记 / 实时字数交给行自己订阅，章节栏本身不必随之整列重渲染
+  useLayoutEffect(() => {
+    useSidebarRowStore.setState({
+      activePath: sidebarLivePath,
+      refActivePath: refSidebarActivePath,
+      activeDirty: isDirty,
+      liveWordCounts: sidebarLiveWordCounts,
+    });
+  }, [sidebarLivePath, refSidebarActivePath, isDirty, sidebarLiveWordCounts]);
 
   const outlineDocs = useMemo(
     () => docs.filter((doc) => doc.kind === "outline"),
@@ -1096,34 +1132,39 @@ export function EditorPage({
       try {
         setSearching(true);
 
-        const regex = new RegExp(escapeRegExp(query), "gi");
-        const docList = docsRef.current;
-        const results = await Promise.all(
-          docList.map(async (doc) => {
-            try {
-              const text = await readFile(doc.path);
-              const matches = text.match(regex);
-              const matchCount = matches?.length ?? 0;
-
-              if (matchCount === 0) return null;
-
-              return {
-                doc,
-                matchCount,
-                snippet: buildSnippet(text, query),
-              } satisfies SearchResultItem;
-            } catch (err) {
-              console.error("搜索读取失败", doc.path, err);
-              return null;
-            }
-          }),
-        );
-
+        // 输入停顿后再搜，避免每打一个字就把全书读一遍
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
         if (cancelled) return;
 
-        const filtered = results.filter(
-          (item): item is SearchResultItem => item !== null,
-        );
+        const regex = new RegExp(escapeRegExp(query), "gi");
+        const docList = docsRef.current;
+        const filtered: SearchResultItem[] = [];
+        // 分批读取：上千章时不一次性发出上千个读盘请求，关键词改变后也能及时停下
+        const BATCH = 32;
+        for (let i = 0; i < docList.length; i += BATCH) {
+          const batch = await Promise.all(
+            docList.slice(i, i + BATCH).map(async (doc) => {
+              try {
+                const text = await readFile(doc.path);
+                const matches = text.match(regex);
+                const matchCount = matches?.length ?? 0;
+
+                if (matchCount === 0) return null;
+
+                return {
+                  doc,
+                  matchCount,
+                  snippet: buildSnippet(text, query),
+                } satisfies SearchResultItem;
+              } catch (err) {
+                console.error("搜索读取失败", doc.path, err);
+                return null;
+              }
+            }),
+          );
+          if (cancelled) return;
+          for (const item of batch) if (item) filtered.push(item);
+        }
 
         filtered.sort((a, b) => {
           if (b.matchCount !== a.matchCount) {
@@ -1292,6 +1333,25 @@ export function EditorPage({
 
     await openDocNow(doc);
   };
+
+  // 传给章节栏的回调保持引用不变（章节栏是 memo 组件），调用时总是执行最新的逻辑
+  const stableOpenDoc = useStableCallback((doc: DocumentItem) => {
+    void handleOpenDoc(doc);
+  });
+  const stableDeleteDoc = useStableCallback((doc: DocumentItem) => {
+    void handleDeleteDoc(doc);
+  });
+  const stableSubmitRename = useStableCallback((doc: DocumentItem) => {
+    void handleSubmitRename(doc);
+  });
+  const stableCancelRename = useStableCallback(() => {
+    setRenamingDocPath(null);
+    setRenameTitle("");
+  });
+  const stableStartRenameChapter = useStableCallback((doc: DocumentItem) => {
+    setRenamingDocPath(doc.path);
+    setRenameTitle(doc.name.replace(/\.md$/i, ""));
+  });
 
   const handleBackRequest = () => {
     if (isDirty) {
@@ -1863,13 +1923,7 @@ export function EditorPage({
                 textOverflow: "ellipsis",
               }}
             >
-              {(allBooks.some((b) => b.id === book.id) ? allBooks : [book, ...allBooks]).map(
-                (b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.title}
-                  </option>
-                ),
-              )}
+              {bookSwitchOptions}
             </select>
 
             <button
@@ -1971,6 +2025,7 @@ export function EditorPage({
                     flexDirection: "column",
                     gap: 6,
                     minWidth: 0,
+                    flexShrink: 0,
                     overflow: "hidden",
                   }}
                 >
@@ -1987,22 +2042,15 @@ export function EditorPage({
                     bookFolderPath={book.folderPath}
                     outlineDocs={outlineDocs}
                     layoutVersion={chapterLayoutVersion}
-                    activePath={sidebarLivePath}
-                    refActivePath={refSidebarActivePath}
-                    activeDirty={isDirty}
-                    liveWordCounts={sidebarLiveWordCounts}
                     deletingDocPath={deletingDocPath}
                     confirmingDocPath={confirmingDocPath}
                     renamingDocPath={renamingDocPath}
                     renameTitle={renameTitle}
                     onRenameTitleChange={setRenameTitle}
-                    onOpenDoc={(doc) => void handleOpenDoc(doc)}
-                    onDeleteDoc={(doc) => void handleDeleteDoc(doc)}
-                    onSubmitRename={(doc) => void handleSubmitRename(doc)}
-                    onCancelRename={() => {
-                      setRenamingDocPath(null);
-                      setRenameTitle("");
-                    }}
+                    onOpenDoc={stableOpenDoc}
+                    onDeleteDoc={stableDeleteDoc}
+                    onSubmitRename={stableSubmitRename}
+                    onCancelRename={stableCancelRename}
                     onConfirmDelete={setConfirmingDocPath}
                   />
                 </div>
@@ -2013,6 +2061,7 @@ export function EditorPage({
                     flexDirection: "column",
                     gap: 6,
                     minWidth: 0,
+                    flexShrink: 0,
                     overflow: "hidden",
                   }}
                 >
@@ -2029,27 +2078,17 @@ export function EditorPage({
                     bookFolderPath={book.folderPath}
                     chapterDocs={chapterDocs}
                     layoutVersion={chapterLayoutVersion}
-                    activePath={sidebarLivePath}
-                    refActivePath={refSidebarActivePath}
-                    activeDirty={isDirty}
-                    liveWordCounts={sidebarLiveWordCounts}
                     deletingDocPath={deletingDocPath}
                     confirmingDocPath={confirmingDocPath}
                     renamingDocPath={renamingDocPath}
                     renameTitle={renameTitle}
                     onRenameTitleChange={setRenameTitle}
-                    onOpenDoc={(doc) => void handleOpenDoc(doc)}
-                    onDeleteDoc={(doc) => void handleDeleteDoc(doc)}
-                    onSubmitRename={(doc) => void handleSubmitRename(doc)}
-                    onCancelRename={() => {
-                      setRenamingDocPath(null);
-                      setRenameTitle("");
-                    }}
+                    onOpenDoc={stableOpenDoc}
+                    onDeleteDoc={stableDeleteDoc}
+                    onSubmitRename={stableSubmitRename}
+                    onCancelRename={stableCancelRename}
                     onConfirmDelete={setConfirmingDocPath}
-                    onStartRenameChapter={(doc) => {
-                      setRenamingDocPath(doc.path);
-                      setRenameTitle(doc.name.replace(/\.md$/i, ""));
-                    }}
+                    onStartRenameChapter={stableStartRenameChapter}
                   />
                 </div>
               </>
@@ -3205,7 +3244,13 @@ export function EditorPage({
                           gap: 8,
                         }}
                       >
-                        {searchResults.map((item) => (
+                        {searchResults.length > SEARCH_RESULT_LIMIT ? (
+                          <div style={{ fontSize: 11, color: "var(--text-sub)" }}>
+                            共 {searchResults.length} 个文档命中，仅显示命中最多的前{" "}
+                            {SEARCH_RESULT_LIMIT} 个，可输入更具体的关键词
+                          </div>
+                        ) : null}
+                        {searchResults.slice(0, SEARCH_RESULT_LIMIT).map((item) => (
                           <button
                             key={item.doc.path}
                             type="button"

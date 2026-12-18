@@ -83,6 +83,11 @@ export async function getDailyStats(bookId?: string): Promise<DailyStat[]> {
   });
 }
 
+/** 一次取回所有书的每日统计（书 id → 每日数据；没有记录的书不在结果里） */
+export async function getDailyStatsByBook(): Promise<Record<string, DailyStat[]>> {
+  return await invoke<Record<string, DailyStat[]>>("get_daily_stats_by_book");
+}
+
 export async function getStatsOverview(bookId?: string): Promise<StatsOverview> {
   return await invoke<StatsOverview>("get_stats_overview", {
     bookId: bookId ?? null,

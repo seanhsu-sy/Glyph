@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
-import { getDailyStats, type DailyStat } from "../../../shared/lib/stats";
+import {
+  getDailyStats,
+  getDailyStatsByBook,
+  type DailyStat,
+} from "../../../shared/lib/stats";
 import { savePngWithDialog, type Book } from "../../../shared/lib/tauri";
 import {
   buildRangeDays,
@@ -118,13 +122,13 @@ export function PosterExportDialog({ books, onClose }: Props) {
     let cancelled = false;
     void (async () => {
       try {
-        const [all, ...lists] = await Promise.all([
+        const [all, byBook] = await Promise.all([
           getDailyStats(),
-          ...books.map((b) => getDailyStats(b.id)),
+          getDailyStatsByBook(),
         ]);
         if (cancelled) return;
         setAllDaily(all);
-        setPerBook(Object.fromEntries(books.map((b, i) => [b.id, lists[i]])));
+        setPerBook(Object.fromEntries(books.map((b) => [b.id, byBook[b.id] ?? []])));
       } catch (err) {
         if (!cancelled) setLoadError(String(err));
       }

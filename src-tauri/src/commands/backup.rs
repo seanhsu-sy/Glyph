@@ -352,7 +352,7 @@ fn extract_backup(archive: &mut ZipArchive<File>, staging: &Path, full: bool) ->
 }
 
 /// 从备份恢复。现有书库改名保留，写作统计另存一份旧版本。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_backup(app: AppHandle, path: String) -> Result<RestoreResult, String> {
     let file = File::open(&path).map_err(|e| format!("打开备份失败: {}", e))?;
     let mut archive = ZipArchive::new(file).map_err(|_| "备份文件已损坏或不是 zip".to_string())?;

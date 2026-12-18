@@ -1,6 +1,9 @@
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,9 +130,41 @@ fn get_kind_and_display_name(path: &Path) -> (String, String) {
     }
 }
 
-fn build_document_item(path: &Path) -> Result<DocumentItem, String> {
+/// 字数缓存：路径 → (修改时间, 文件大小, 字数)。
+/// 打开书籍、统计总字数都要知道每章字数；章节上千、单章很长时每次全部重读会很慢，
+/// 文件没变（修改时间与大小都相同）就直接用上次的结果。
+static WORD_COUNT_CACHE: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64, usize)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_word_count(path: &Path) -> usize {
+    let meta = fs::metadata(path).ok();
+    let stamp = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+
+    if let Some((mtime, len)) = stamp {
+        if let Ok(cache) = WORD_COUNT_CACHE.lock() {
+            if let Some(&(t, l, n)) = cache.get(path) {
+                if t == mtime && l == len {
+                    return n;
+                }
+            }
+        }
+    }
+
     let content = fs::read_to_string(path).unwrap_or_default();
-    let word_count = count_words(&content);
+    let n = count_words(&content);
+
+    if let Some((mtime, len)) = stamp {
+        if let Ok(mut cache) = WORD_COUNT_CACHE.lock() {
+            cache.insert(path.to_path_buf(), (mtime, len, n));
+        }
+    }
+    n
+}
+
+fn build_document_item(path: &Path) -> Result<DocumentItem, String> {
+    let word_count = cached_word_count(path);
     let (kind, name) = get_kind_and_display_name(path);
 
     Ok(DocumentItem {

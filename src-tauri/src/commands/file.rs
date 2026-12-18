@@ -136,7 +136,7 @@ pub async fn save_png_with_dialog(
     Ok(Some(path_buf.to_string_lossy().to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_file(path: String) -> Result<String, String> {
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("读取文件失败: {}", e))?;

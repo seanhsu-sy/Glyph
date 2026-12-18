@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getDailyStats,
+  getDailyStatsByBook,
   getStatsOverview,
   getWritingLogsByDate,
   type WritingLog,
@@ -403,16 +404,18 @@ export function StatisticsPanel({ books }: StatisticsPanelProps) {
     if (selectedBookId !== "all") return;
     let cancelled = false;
     void (async () => {
-      const entries = await Promise.all(
-        books.map(async (b) => {
-          try {
-            return [b.id, await getDailyStats(b.id)] as const;
-          } catch {
-            return [b.id, [] as DailyStat[]] as const;
-          }
-        }),
-      );
-      if (!cancelled) setPerBookDaily(Object.fromEntries(entries));
+      // 一次读取所有书的数据（书很多时逐本请求会把日志文件重复解析上百次）
+      let byBook: Record<string, DailyStat[]> = {};
+      try {
+        byBook = await getDailyStatsByBook();
+      } catch (err) {
+        console.error("读取各书每日统计失败", err);
+      }
+      if (!cancelled) {
+        setPerBookDaily(
+          Object.fromEntries(books.map((b) => [b.id, byBook[b.id] ?? []])),
+        );
+      }
     })();
     return () => {
       cancelled = true;

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -33,6 +34,9 @@ import {
   saveChapterLayout,
   type DocumentItem,
 } from "../../../shared/lib/tauri";
+import { DocRow, useDocRowActions } from "./DocRow";
+import { useSidebarRowStore } from "../sidebarRowStore";
+import { useDragAutoScroll } from "./useDragAutoScroll";
 
 type DragPayload =
   | { kind: "chapter"; path: string }
@@ -51,12 +55,6 @@ export type ChapterLibraryPanelHandle = {
 type Props = {
   bookFolderPath: string;
   chapterDocs: DocumentItem[];
-  activePath: string | null;
-  /** 参照分屏中打开的章节（用于高亮） */
-  refActivePath?: string | null;
-  activeDirty: boolean;
-  /** 当前书籍内正在编辑的文档路径 → 实时字数 */
-  liveWordCounts: Readonly<Record<string, number>>;
   deletingDocPath: string | null;
   confirmingDocPath: string | null;
   renamingDocPath: string | null;
@@ -114,13 +112,29 @@ function DropSlot({
   );
 }
 
-export function ChapterLibraryPanel({
+/** 卷标题旁的卷内总字数：订阅实时字数，正在写的章节所在卷随输入更新，其余卷不受影响 */
+function VolumeWordTotal({
+  paths,
+  docByPath,
+}: {
+  paths: string[];
+  docByPath: Map<string, DocumentItem>;
+}) {
+  return useSidebarRowStore((s) =>
+    paths.reduce((sum, p) => {
+      const d = docByPath.get(p);
+      return d ? sum + (s.liveWordCounts[p] ?? d.wordCount) : sum;
+    }, 0),
+  );
+}
+
+/**
+ * 章节列表（含分卷）。用 memo 包裹：当前文档、实时字数等由行自己订阅（见 sidebarRowStore），
+ * 写作页因打字、切换文档重渲染时，这里只要章节列表等没变就整体跳过。
+ */
+export const ChapterLibraryPanel = memo(function ChapterLibraryPanel({
   bookFolderPath,
   chapterDocs,
-  activePath,
-  refActivePath = null,
-  activeDirty,
-  liveWordCounts,
   deletingDocPath,
   confirmingDocPath,
   renamingDocPath,
@@ -151,6 +165,7 @@ export function ChapterLibraryPanel({
   const persistTimerRef = useRef<number | null>(null);
   const layoutRef = useRef<ChapterLayout | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const docByPath = useMemo(() => {
     const m = new Map<string, DocumentItem>();
@@ -158,9 +173,15 @@ export function ChapterLibraryPanel({
     return m;
   }, [chapterDocs]);
 
-  const chapterPaths = useMemo(
-    () => chapterDocs.map((d) => d.path),
+  // 只在章节增删/改名时变化；写作时字数更新会换新的 chapterDocs，
+  // 但不能因此重新读取章节结构（那会每秒读一次盘并重排整列）
+  const chapterPathsKey = useMemo(
+    () => chapterDocs.map((d) => d.path).join("\0"),
     [chapterDocs],
+  );
+  const chapterPaths = useMemo(
+    () => (chapterPathsKey ? chapterPathsKey.split("\0") : []),
+    [chapterPathsKey],
   );
 
   const persistLayout = useCallback(
@@ -427,6 +448,8 @@ export function ChapterLibraryPanel({
     readDropTargetFromPoint,
   ]);
 
+  useDragAutoScroll(pointerDrag !== null, rootRef);
+
   const toggleVolumeCollapsed = useCallback((volumeId: string) => {
     setCollapsedVolumes((prev) => {
       const next = new Set(prev);
@@ -436,155 +459,40 @@ export function ChapterLibraryPanel({
     });
   }, []);
 
-  const chapterWordCount = useCallback(
-    (doc: DocumentItem) => liveWordCounts[doc.path] ?? doc.wordCount,
-    [liveWordCounts],
-  );
+  const rowActions = useDocRowActions({
+    open: onOpenDoc,
+    remove: onDeleteDoc,
+    confirmDelete: onConfirmDelete,
+    submitRename: onSubmitRename,
+    cancelRename: onCancelRename,
+    renameTitleChange: onRenameTitleChange,
+    startDrag: (path, e) => startPointerDrag({ kind: "chapter", path })(e),
+    contextMenu: (doc, e) => handleChapterContextMenu(doc, e),
+  });
 
-  const renderChapterRow = (doc: DocumentItem, indent = 0) => {
-    const active = activePath === doc.path || refActivePath === doc.path;
-    const deleting = deletingDocPath === doc.path;
-    const confirming = confirmingDocPath === doc.path;
+  const renderChapterRow = (
+    doc: DocumentItem,
+    dropKey: string,
+    dropTarget: DropTarget,
+    indent = 0,
+  ) => {
     const renaming = renamingDocPath === doc.path;
-    const words = chapterWordCount(doc);
-
     return (
-      <div
+      <DocRow
         key={doc.path}
-        onContextMenu={(e) => handleChapterContextMenu(doc, e)}
-        style={{
-          display: "flex",
-          gap: 5,
-          paddingLeft: indent,
-          opacity: draggingChapterPath === doc.path ? 0.45 : 1,
-          minWidth: 0,
-          width: "100%",
-        }}
-      >
-        <div
-          title="拖动排序"
-          onPointerDown={
-            renaming ? undefined : startPointerDrag({ kind: "chapter", path: doc.path })
-          }
-          style={{
-            flexShrink: 0,
-            width: 16,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: renaming ? "default" : "grab",
-            color: "var(--text-sub)",
-            fontSize: 12,
-            userSelect: "none",
-            touchAction: "none",
-          }}
-        >
-          ⠿
-        </div>
-        {renaming ? (
-          <input
-            autoFocus
-            value={renameTitle}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => onRenameTitleChange(e.target.value)}
-            onFocus={(e) => e.target.select()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void onSubmitRename(doc);
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onCancelRename();
-              }
-            }}
-            onBlur={() => void onSubmitRename(doc)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              padding: "5px 7px",
-              borderRadius: 8,
-              border: "1px solid var(--accent)",
-              outline: "none",
-              fontSize: 11,
-              background: "rgba(59,130,246,0.12)",
-              color: "var(--text)",
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            title={doc.name}
-            onContextMenu={(e) => handleChapterContextMenu(doc, e)}
-            onClick={() => void onOpenDoc(doc)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              overflow: "hidden",
-              textAlign: "left",
-              padding: "5px 7px",
-              borderRadius: 8,
-              border: "1px solid var(--btn-border)",
-              background: active ? "rgba(59,130,246,0.12)" : "var(--btn-bg)",
-              color: "var(--text)",
-              cursor: "pointer",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <span
-              style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                fontSize: 11,
-              }}
-            >
-              {doc.name}
-              {active && activeDirty ? " *" : ""}
-            </span>
-            <span
-              style={{
-                flexShrink: 0,
-                fontSize: 10,
-                color: "var(--text-sub)",
-                fontVariantNumeric: "tabular-nums",
-              }}
-            >
-              {words}
-            </span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => {
-            if (confirming) {
-              void onDeleteDoc(doc);
-              return;
-            }
-            onConfirmDelete(doc.path);
-          }}
-          disabled={deleting}
-          style={{
-            width: 56,
-            flexShrink: 0,
-            borderRadius: 8,
-            border: "1px solid var(--btn-border)",
-            background: confirming ? "#fff4e5" : "var(--btn-bg)",
-            color: "var(--text)",
-            cursor: "pointer",
-            fontSize: 11,
-            padding: "0 6px",
-          }}
-        >
-          {deleting ? "..." : confirming ? "确认" : "删除"}
-        </button>
-      </div>
+        doc={doc}
+        dropAttr="data-drop-target"
+        dropKey={dropKey}
+        dropTarget={JSON.stringify(dropTarget)}
+        dropActive={dragOverKey === dropKey}
+        indent={indent}
+        deleting={deletingDocPath === doc.path}
+        confirming={confirmingDocPath === doc.path}
+        renaming={renaming}
+        renameTitle={renaming ? renameTitle : ""}
+        dragging={draggingChapterPath === doc.path}
+        actions={rowActions}
+      />
     );
   };
 
@@ -691,6 +599,7 @@ export function ChapterLibraryPanel({
 
   return (
     <div
+      ref={rootRef}
       onContextMenu={handleListContextMenu}
       style={{
         display: "flex",
@@ -725,17 +634,10 @@ export function ChapterLibraryPanel({
             if (volumeAssignedPaths.has(entry.path)) return null;
             const doc = docByPath.get(entry.path);
             if (!doc) return null;
-            const dropKey = `root-${rootIndex}`;
-            return (
-              <DropSlot
-                key={`root-ch-${entry.path}`}
-                dropKey={dropKey}
-                dropTarget={{ zone: "root", index: rootIndex }}
-                active={dragOverKey === dropKey}
-              >
-                {renderChapterRow(doc)}
-              </DropSlot>
-            );
+            return renderChapterRow(doc, `root-${rootIndex}`, {
+              zone: "root",
+              index: rootIndex,
+            });
           }
 
           const volumeId = entry.id;
@@ -747,10 +649,6 @@ export function ChapterLibraryPanel({
             rootIndex,
           );
           const volDropKey = `vol-head-${volumeId}`;
-          const volumeWordTotal = paths.reduce((sum, p) => {
-            const d = docByPath.get(p);
-            return d ? sum + chapterWordCount(d) : sum;
-          }, 0);
 
           return (
             <DropSlot
@@ -878,7 +776,7 @@ export function ChapterLibraryPanel({
                   }}
                   title={collapsed ? "卷内总字数（已折叠）" : "卷内总字数"}
                 >
-                  {volumeWordTotal}
+                  <VolumeWordTotal paths={paths} docByPath={docByPath} />
                 </span>
                 </div>
               </DropSlot>
@@ -896,20 +794,11 @@ export function ChapterLibraryPanel({
                   {paths.map((path, volIndex) => {
                     const doc = docByPath.get(path);
                     if (!doc) return null;
-                    const dropKey = `vol-${volumeId}-${volIndex}`;
-                    return (
-                      <DropSlot
-                        key={path}
-                        dropKey={dropKey}
-                        dropTarget={{
-                          zone: "volume",
-                          volumeId,
-                          index: volIndex,
-                        }}
-                        active={dragOverKey === dropKey}
-                      >
-                        {renderChapterRow(doc, 4)}
-                      </DropSlot>
+                    return renderChapterRow(
+                      doc,
+                      `vol-${volumeId}-${volIndex}`,
+                      { zone: "volume", volumeId, index: volIndex },
+                      4,
                     );
                   })}
                   <DropSlot
@@ -947,4 +836,4 @@ export function ChapterLibraryPanel({
       {contextMenuPortal}
     </div>
   );
-}
+});

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 use crate::services::book_service;
@@ -108,7 +109,10 @@ fn write_log_file(path: &PathBuf, data: &WritingLogFile) -> Result<(), String> {
     let content =
         serde_json::to_string_pretty(data).map_err(|e| format!("序列化日志文件失败: {}", e))?;
 
-    fs::write(path, content).map_err(|e| format!("写入日志文件失败: {}", e))
+    // 先写临时文件再改名替换：统计读取在后台线程进行，避免读到写了一半的文件
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, content).map_err(|e| format!("写入日志文件失败: {}", e))?;
+    fs::rename(&tmp, path).map_err(|e| format!("写入日志文件失败: {}", e))
 }
 
 fn filter_logs_by_book(logs: Vec<WritingLog>, book_id: Option<String>) -> Vec<WritingLog> {
@@ -219,7 +223,11 @@ fn calculate_streaks(daily_stats: &[DailyStat]) -> (i64, i64) {
 /// 两段写作记录间隔不超过该值时视为同一次写作并合并
 const MERGE_GAP_MS: i64 = 60_000;
 
-#[tauri::command]
+/// 写作日志的「读-改-写」必须串行：追加在后台线程执行（日志多年累积后有数 MB，
+/// 放在主线程会让界面每次落盘都卡一下），用锁保证并发追加不会互相覆盖。
+static LOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+#[tauri::command(async)]
 pub fn append_writing_log(app: AppHandle, input: WritingLogInput) -> Result<(), String> {
     if input.book_id.trim().is_empty() {
         return Err("bookId 不能为空".to_string());
@@ -242,6 +250,7 @@ pub fn append_writing_log(app: AppHandle, input: WritingLogInput) -> Result<(), 
     }
 
     let path = stats_file_path(&app)?;
+    let _guard = LOG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut file = read_log_file(&path)?;
 
     // 前端会在连续写作中分段落盘（防止关闭程序时丢字）；与上一段首尾相接的
@@ -277,7 +286,7 @@ pub fn append_writing_log(app: AppHandle, input: WritingLogInput) -> Result<(), 
     write_log_file(&path, &file)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_writing_summary_by_date(
     app: AppHandle,
     date: String,
@@ -305,7 +314,7 @@ pub fn get_writing_summary_by_date(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_writing_logs_by_date(
     app: AppHandle,
     date: String,
@@ -324,7 +333,7 @@ pub fn get_writing_logs_by_date(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_daily_stats(
     app: AppHandle,
     book_id: Option<String>,
@@ -336,7 +345,25 @@ pub fn get_daily_stats(
     Ok(build_daily_stats_from_logs(&logs))
 }
 
-#[tauri::command]
+/// 一次读取日志，返回每本书的每日统计（书 id → 每日数据）。
+/// 统计页「各书占比」与海报导出需要所有书的数据，逐本调用会把整个日志文件重复读取解析上百次。
+#[tauri::command(async)]
+pub fn get_daily_stats_by_book(app: AppHandle) -> Result<HashMap<String, Vec<DailyStat>>, String> {
+    let path = stats_file_path(&app)?;
+    let file = read_log_file(&path)?;
+
+    let mut by_book: HashMap<String, Vec<WritingLog>> = HashMap::new();
+    for log in file.logs {
+        by_book.entry(log.book_id.clone()).or_default().push(log);
+    }
+
+    Ok(by_book
+        .into_iter()
+        .map(|(book_id, logs)| (book_id, build_daily_stats_from_logs(&logs)))
+        .collect())
+}
+
+#[tauri::command(async)]
 pub fn get_stats_overview(
     app: AppHandle,
     book_id: Option<String>,
@@ -380,7 +407,7 @@ pub fn get_stats_overview(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_weekly_stats(
     app: AppHandle,
     book_id: Option<String>,
@@ -429,7 +456,7 @@ pub fn get_weekly_stats(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_monthly_stats(
     app: AppHandle,
     book_id: Option<String>,

@@ -43,6 +43,7 @@ pub fn run() {
         get_writing_summary_by_date,
         get_writing_logs_by_date,
         get_daily_stats,
+        get_daily_stats_by_book,
         get_stats_overview,
         get_weekly_stats,
         get_monthly_stats

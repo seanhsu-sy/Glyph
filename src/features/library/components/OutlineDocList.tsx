@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -14,6 +15,8 @@ import {
   reorderOutlinePaths,
 } from "../../../shared/lib/outlineOrder";
 import type { DocumentItem } from "../../../shared/lib/tauri";
+import { DocRow, useDocRowActions } from "./DocRow";
+import { useDragAutoScroll } from "./useDragAutoScroll";
 import { getOutlineOrder, saveOutlineOrder } from "../../../shared/lib/tauri";
 
 export type OutlineDocListHandle = {
@@ -25,10 +28,6 @@ type OutlineDropTarget = { zone: "outline"; index: number };
 type Props = {
   bookFolderPath: string;
   outlineDocs: DocumentItem[];
-  activePath: string | null;
-  refActivePath?: string | null;
-  activeDirty: boolean;
-  liveWordCounts: Readonly<Record<string, number>>;
   deletingDocPath: string | null;
   confirmingDocPath: string | null;
   renamingDocPath: string | null;
@@ -95,13 +94,13 @@ function readOutlineDropKeyFromPoint(
   return slot?.dataset.dropKey ?? null;
 }
 
-export function OutlineDocList({
+/**
+ * 大纲列表。用 memo 包裹：当前文档、实时字数等由行自己订阅（见 sidebarRowStore），
+ * 写作页因打字、切换文档重渲染时，这里只要文档列表等没变就整体跳过。
+ */
+export const OutlineDocList = memo(function OutlineDocList({
   bookFolderPath,
   outlineDocs,
-  activePath,
-  refActivePath = null,
-  activeDirty,
-  liveWordCounts,
   deletingDocPath,
   confirmingDocPath,
   renamingDocPath,
@@ -121,15 +120,18 @@ export function OutlineDocList({
   const [pointerDragPath, setPointerDragPath] = useState<string | null>(null);
   const persistTimerRef = useRef<number | null>(null);
   const orderPathsRef = useRef<string[] | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const outlinePathsList = useMemo(
-    () => outlineDocs.map((d) => d.path),
+  useDragAutoScroll(pointerDragPath !== null, rootRef);
+
+  // 只在大纲增删/改名时变化；写作时字数更新不应触发重新读取顺序
+  const outlinePathsKey = useMemo(
+    () => outlineDocs.map((d) => d.path).join("\0"),
     [outlineDocs],
   );
-
-  const pathsKey = useMemo(
-    () => [...outlinePathsList].sort().join("\0"),
-    [outlinePathsList],
+  const outlinePathsList = useMemo(
+    () => (outlinePathsKey ? outlinePathsKey.split("\0") : []),
+    [outlinePathsKey],
   );
 
   const docByPath = useMemo(() => {
@@ -205,7 +207,7 @@ export function OutlineDocList({
     return () => {
       cancelled = true;
     };
-  }, [bookFolderPath, pathsKey, layoutVersion, outlinePathsList]);
+  }, [bookFolderPath, layoutVersion, outlinePathsList]);
 
   const displayPaths =
     orderPaths ??
@@ -222,14 +224,23 @@ export function OutlineDocList({
     [outlinePathsList, persistOrder],
   );
 
-  const startPointerDrag =
-    (path: string) => (e: ReactPointerEvent) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      setPointerDragPath(path);
-    };
+  const startPointerDrag = (path: string, e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setPointerDragPath(path);
+  };
+
+  const rowActions = useDocRowActions({
+    open: onOpenDoc,
+    remove: onDeleteDoc,
+    confirmDelete: onConfirmDelete,
+    submitRename: onSubmitRename,
+    cancelRename: onCancelRename,
+    renameTitleChange: onRenameTitleChange,
+    startDrag: startPointerDrag,
+  });
 
   useEffect(() => {
     if (!pointerDragPath) return;
@@ -265,17 +276,13 @@ export function OutlineDocList({
     };
   }, [pointerDragPath, applyOutlineDrop]);
 
-  const outlineWordCount = useCallback(
-    (doc: DocumentItem) => liveWordCounts[doc.path] ?? doc.wordCount,
-    [liveWordCounts],
-  );
-
   if (loading && outlineDocs.length === 0) {
     return null;
   }
 
   return (
     <div
+      ref={rootRef}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -292,153 +299,24 @@ export function OutlineDocList({
       {displayPaths.map((path, index) => {
         const doc = docByPath.get(path);
         if (!doc) return null;
-        const active = activePath === doc.path || refActivePath === doc.path;
-        const deleting = deletingDocPath === doc.path;
-        const confirming = confirmingDocPath === doc.path;
         const renaming = renamingDocPath === doc.path;
-        const words = outlineWordCount(doc);
         const dropKey = `outline-${index}`;
-
         return (
-          <DropSlot
+          <DocRow
             key={path}
+            doc={doc}
+            dropAttr="data-outline-drop"
             dropKey={dropKey}
-            dropTarget={{ zone: "outline", index }}
-            active={dragOverKey === dropKey}
-          >
-            <div
-              style={{
-                display: "flex",
-                gap: 5,
-                opacity: pointerDragPath === doc.path ? 0.45 : 1,
-                minWidth: 0,
-                width: "100%",
-              }}
-            >
-              <div
-                title="拖动排序"
-                onPointerDown={renaming ? undefined : startPointerDrag(doc.path)}
-                style={{
-                  flexShrink: 0,
-                  width: 16,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  cursor: renaming ? "default" : "grab",
-                  color: "var(--text-sub)",
-                  fontSize: 12,
-                  userSelect: "none",
-                  touchAction: "none",
-                }}
-              >
-                ⠿
-              </div>
-              {renaming ? (
-                <input
-                  autoFocus
-                  value={renameTitle}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => onRenameTitleChange(e.target.value)}
-                  onFocus={(e) => e.target.select()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void onSubmitRename(doc);
-                    }
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      onCancelRename();
-                    }
-                  }}
-                  onBlur={() => void onSubmitRename(doc)}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    padding: "5px 7px",
-                    borderRadius: 8,
-                    border: "1px solid var(--accent)",
-                    outline: "none",
-                    fontSize: 11,
-                    background: "rgba(59,130,246,0.12)",
-                    color: "var(--text)",
-                  }}
-                />
-              ) : (
-                <button
-                  type="button"
-                  title={doc.name}
-                  onClick={() => void onOpenDoc(doc)}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: "hidden",
-                    textAlign: "left",
-                    padding: "5px 7px",
-                    borderRadius: 8,
-                    border: "1px solid var(--btn-border)",
-                    background: active
-                      ? "rgba(59,130,246,0.12)"
-                      : "var(--btn-bg)",
-                    color: "var(--text)",
-                    cursor: "pointer",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 8,
-                  }}
-                >
-                  <span
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      fontSize: 11,
-                    }}
-                  >
-                    {doc.name}
-                    {active && activeDirty ? " *" : ""}
-                  </span>
-                  <span
-                    style={{
-                      flexShrink: 0,
-                      fontSize: 10,
-                      color: "var(--text-sub)",
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {words}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirming) {
-                    void onDeleteDoc(doc);
-                    return;
-                  }
-                  onConfirmDelete(doc.path);
-                }}
-                disabled={deleting}
-                style={{
-                  width: 56,
-                  flexShrink: 0,
-                  borderRadius: 8,
-                  border: "1px solid var(--btn-border)",
-                  background: confirming ? "#fff4e5" : "var(--btn-bg)",
-                  color: "var(--text)",
-                  cursor: "pointer",
-                  fontSize: 11,
-                  padding: "0 6px",
-                }}
-              >
-                {deleting ? "..." : confirming ? "确认" : "删除"}
-              </button>
-            </div>
-          </DropSlot>
+            dropTarget={`{"zone":"outline","index":${index}}`}
+            dropActive={dragOverKey === dropKey}
+            indent={0}
+            deleting={deletingDocPath === doc.path}
+            confirming={confirmingDocPath === doc.path}
+            renaming={renaming}
+            renameTitle={renaming ? renameTitle : ""}
+            dragging={pointerDragPath === doc.path}
+            actions={rowActions}
+          />
         );
       })}
 
@@ -452,4 +330,4 @@ export function OutlineDocList({
       </DropSlot>
     </div>
   );
-}
+});
