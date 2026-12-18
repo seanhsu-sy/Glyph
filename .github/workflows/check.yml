@@ -92,6 +92,8 @@ jobs:
   windows-e2e:
     name: Windows 安装 + 端到端测试
     needs: check
+    # macOS 机器排队取消时也照常运行；Windows 构建失败时下载不到安装包，本任务会随之失败
+    if: ${{ always() }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
