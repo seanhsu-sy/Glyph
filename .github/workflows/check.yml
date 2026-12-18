@@ -71,6 +71,24 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - name: 构建端到端测试用程序（与安装包同一份代码，只多开 WebView2 调试端口；不对外分发）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # 窗口配置与 tauri.conf.json 相同，另加调试端口；浏览器参数沿用 wry 的默认值
+          npx tauri build --no-bundle --config "$PWD/tests/e2e/tauri.e2e.conf.json"
+          New-Item -ItemType Directory -Force e2e-bin | Out-Null
+          Copy-Item src-tauri/target/release/markdown-writer.exe e2e-bin/
+
+      - name: 上传端到端测试用程序
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: glyph-Windows-e2e-bin-${{ github.sha }}
+          path: e2e-bin
+          retention-days: 3
+          if-no-files-found: error
+
   windows-e2e:
     name: Windows 安装 + 端到端测试
     needs: check
@@ -94,6 +112,12 @@ jobs:
           name: glyph-Windows-${{ github.sha }}
           path: new-build
 
+      - name: 下载端到端测试用程序
+        uses: actions/download-artifact@v4
+        with:
+          name: glyph-Windows-e2e-bin-${{ github.sha }}
+          path: e2e-bin
+
       - name: 下载上一个正式版安装包（用于升级测试）
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,9 +135,13 @@ jobs:
           $old = Get-ChildItem old-build -Filter '*-setup.exe' | Select-Object -First 1
           ./tests/e2e/windows-install.ps1 -Action install -Setup $setup.FullName -OldSetup $old.FullName -ExpectVersion $version
 
-      - name: 端到端测试（已安装的程序：打字、中文标点、输入法、保存、重命名、删除、滚动、搜索）
+      - name: 启动已安装的程序（检查能正常打开窗口与 WebView2）
         shell: pwsh
-        run: node tests/e2e/desktop-smoke.mjs --app "$env:GLYPH_EXE" --out e2e-artifacts
+        run: ./tests/e2e/windows-install.ps1 -Action launch
+
+      - name: 端到端测试（打字、中文标点、输入法、保存、自动保存、重命名、删除、滚动、搜索）
+        shell: pwsh
+        run: node tests/e2e/desktop-smoke.mjs --app e2e-bin/markdown-writer.exe --out e2e-artifacts
 
       - name: 静默卸载，确认用户的书与统计数据保留
         shell: pwsh

@@ -1,8 +1,9 @@
 # Windows 安装包检查（CI 用）：
 #   -Action install   （可选）先装旧版，再静默安装新版，检查卸载列表只有一个 Glyph、版本号正确，输出已安装的主程序路径
+#   -Action launch    启动已安装的主程序，确认进程持续运行、WebView2 界面进程已启动，然后关闭
 #   -Action uninstall 静默卸载，检查程序被移除，而用户的书（文档\GlyphBooks）和写作统计数据都还在
 param(
-  [Parameter(Mandatory)] [ValidateSet('install', 'uninstall')] [string]$Action,
+  [Parameter(Mandatory)] [ValidateSet('install', 'launch', 'uninstall')] [string]$Action,
   [string]$Setup = '',
   [string]$OldSetup = '',
   [string]$ExpectVersion = ''
@@ -65,6 +66,24 @@ if ($Action -eq 'install') {
     Write-Host '升级后旧版的书仍在，内容完整'
   }
   "GLYPH_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+}
+
+if ($Action -eq 'launch') {
+  $entries = Get-GlyphEntries
+  if ($entries.Count -ne 1) { throw "卸载列表里有 $($entries.Count) 个 Glyph" }
+  $exe = Get-MainExe $entries[0]
+  $p = Start-Process $exe.FullName -PassThru
+  Start-Sleep 12
+  if ($p.HasExited) { throw "程序启动后退出了，退出码 $($p.ExitCode)" }
+  $views = @(Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
+    Where-Object { $_.CommandLine -match "--webview-exe-name=$([regex]::Escape($exe.Name))" })
+  if ($views.Count -eq 0) { throw '程序在运行，但没有启动 WebView2 界面进程' }
+  $p.Refresh()
+  Write-Host "已安装的程序正常运行：窗口标题「$($p.MainWindowTitle)」，WebView2 进程 $($views.Count) 个"
+  if ($p.MainWindowTitle -ne 'Glyph') { throw "窗口标题应为 Glyph，实际为「$($p.MainWindowTitle)」" }
+  Stop-Process $p.Id -Force
+  Start-Sleep 3
+  Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 if ($Action -eq 'uninstall') {
