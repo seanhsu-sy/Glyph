@@ -325,6 +325,8 @@ export function EditorPage({
   const chapterLibraryRef = useRef<ChapterLibraryPanelHandle | null>(null);
   const chapterScrollRef = useRef<HTMLDivElement | null>(null);
   const chapterDragScroll = useDragToScroll(chapterScrollRef);
+  const outlineScrollRef = useRef<HTMLDivElement | null>(null);
+  const outlineDragScroll = useDragToScroll(outlineScrollRef);
   const outlineDocListRef = useRef<OutlineDocListHandle | null>(null);
   const [chapterLayoutVersion, setChapterLayoutVersion] = useState(0);
 
@@ -2079,6 +2081,9 @@ export function EditorPage({
                     大纲
                   </div>
                   <div
+                    ref={outlineScrollRef}
+                    data-outline-scroll
+                    onPointerDown={outlineDragScroll.onPointerDown}
                     style={{
                       flex: 1,
                       minHeight: 0,
