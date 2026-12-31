@@ -371,6 +371,39 @@ async function run() {
     return { ...info, ...frames };
   });
 
+  await step("侧栏大纲/章节分隔条可上下拖动", async () => {
+    const geom = `const sep = document.querySelector(".library-section-divider");
+      if (!sep) return null;
+      const s = sep.getBoundingClientRect(), o = sep.previousElementSibling.getBoundingClientRect(), c = sep.nextElementSibling.getBoundingClientRect();
+      return { x: Math.round(s.x + s.width / 2), y: Math.round(s.y + s.height / 2), outlineH: Math.round(o.height), chapterH: Math.round(c.height), bottom: Math.round(c.bottom) };`;
+    const before = await js(geom);
+    expect(before, "找不到大纲/章节分隔条");
+    const drag = async (from, toY) => {
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 });
+      for (let k = 1; k <= 8; k++) {
+        await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: Math.round(from.y + ((toY - from.y) * k) / 8), button: "left", buttons: 1 });
+      }
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: from.x, y: toY, button: "left", clickCount: 1 });
+      await sleep(200);
+      return js(geom);
+    };
+    const down = await drag(before, before.y + 150);
+    expect(down.outlineH >= before.outlineH + 140, `向下拖动后大纲区没有变高：${JSON.stringify({ before, down })}`);
+    const max = await drag(down, before.bottom + 300);
+    expect(max.chapterH >= 90, `拖到底后章节区被挤没了：${JSON.stringify(max)}`);
+    const up = await drag(max, 0);
+    expect(up.outlineH <= 60, `向上拖到顶后大纲区没有收起：${JSON.stringify(up)}`);
+    await screenshot("02b_大纲区收起");
+    // 双击恢复自动高度，不影响后续步骤
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: up.x, y: up.y, button: "left", clickCount: 2 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: up.x, y: up.y, button: "left", clickCount: 2 });
+    await sleep(200);
+    const reset = await js(geom);
+    expect(Math.abs(reset.outlineH - before.outlineH) <= 2, `双击分隔条没有恢复默认高度：${JSON.stringify({ before, reset })}`);
+    return { before: before.outlineH, down: down.outlineH, maxChapter: max.chapterH, up: up.outlineH };
+  });
+
   await step("打开第0001章", async () => {
     await click(rowButton("第0001章 开端"));
     await waitFor("编辑器显示第一章内容", async () => (await editorText())?.includes("原有正文"));

@@ -206,3 +206,51 @@ select {
 ::selection {
   background: var(--selection-bg);
 }
+/* 侧栏「大纲 / 章节」之间可上下拖动的分隔条：细线 + 较大的可点区域 */
+.library-section-divider {
+  position: relative;
+  flex-shrink: 0;
+  height: 7px;
+  margin: 0 10px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.library-section-divider::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 1px;
+  background: var(--border);
+  transition: background 0.12s, height 0.12s, top 0.12s;
+}
+
+.library-section-divider::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 24px;
+  height: 3px;
+  margin-left: -12px;
+  border-radius: 2px;
+  background: var(--text-faint);
+  opacity: 0.45;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.library-section-divider:hover::before,
+.library-section-divider:active::before {
+  top: 2px;
+  height: 3px;
+  background: var(--accent-soft);
+}
+
+.library-section-divider:hover::after,
+.library-section-divider:active::after {
+  background: var(--accent);
+  opacity: 0.9;
+}

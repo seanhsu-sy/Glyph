@@ -164,6 +164,16 @@ function formatMinutes(ms: number) {
 const SIDE_PANEL_WIDTH_KEY = "glyph_editor_side_panel_width_px";
 const REFERENCE_SPLIT_WIDTH_KEY = "glyph_editor_reference_split_width_px";
 const LIBRARY_PANEL_WIDTH_KEY = "glyph_editor_library_panel_width_px";
+/** 侧栏「大纲」区高度（px）；未保存时大纲按内容自适应，最多占侧栏 40% */
+const LIBRARY_OUTLINE_HEIGHT_KEY = "glyph_editor_library_outline_height_px";
+/** 大纲区最小高度（标题 + 约一行） */
+const MIN_OUTLINE_SECTION_H = 56;
+/** 拖动大纲/章节分隔条时，给章节区至少留出的高度 */
+const MIN_CHAPTER_SECTION_H = 96;
+/** 分隔条高度，与 index.css 中 .library-section-divider 一致 */
+const LIBRARY_SECTION_DIVIDER_H = 7;
+/** 大纲区最大高度：给分隔条和章节区留出空间 */
+const MAX_OUTLINE_SECTION_CSS = `calc(100% - ${MIN_CHAPTER_SECTION_H + LIBRARY_SECTION_DIVIDER_H}px)`;
 const MIN_EDITOR_SPLIT_W = 200;
 const MIN_SIDE_W = 200;
 const MIN_LIBRARY_W = 220;
@@ -335,6 +345,18 @@ export function EditorPage({
     if (Number.isFinite(n) && n >= MIN_LIBRARY_W) return Math.round(n);
     return DEFAULT_LIBRARY_W;
   });
+  /** null = 大纲区按内容自适应（最多 40%）；数字 = 用户拖动分隔条后的固定高度 */
+  const [outlineSectionHeightPx, setOutlineSectionHeightPx] = useState<
+    number | null
+  >(() => {
+    const saved = localStorage.getItem(LIBRARY_OUTLINE_HEIGHT_KEY);
+    const n = saved ? Number(saved) : NaN;
+    return Number.isFinite(n) && n >= MIN_OUTLINE_SECTION_H ? Math.round(n) : null;
+  });
+  const outlineSectionRef = useRef<HTMLDivElement | null>(null);
+  const outlineDragRef = useRef<{ startY: number; startH: number; maxH: number } | null>(
+    null,
+  );
   const [deletingDocPath, setDeletingDocPath] = useState<string | null>(null);
   const [confirmingDocPath, setConfirmingDocPath] = useState<string | null>(
     null,
@@ -463,6 +485,14 @@ export function EditorPage({
   useEffect(() => {
     localStorage.setItem(LIBRARY_PANEL_WIDTH_KEY, String(libraryPanelWidthPx));
   }, [libraryPanelWidthPx]);
+
+  useEffect(() => {
+    if (outlineSectionHeightPx === null) {
+      localStorage.removeItem(LIBRARY_OUTLINE_HEIGHT_KEY);
+    } else {
+      localStorage.setItem(LIBRARY_OUTLINE_HEIGHT_KEY, String(outlineSectionHeightPx));
+    }
+  }, [outlineSectionHeightPx]);
 
   useEffect(() => {
     localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(sidePanelWidthPx));
@@ -2004,28 +2034,34 @@ export function EditorPage({
             style={{
               flex: 1,
               minHeight: 0,
-              overflow: "auto",
-              padding: 10,
               display: "flex",
               flexDirection: "column",
-              gap: 12,
+              overflow: "hidden",
             }}
           >
             {docsLoading ? (
-              <div style={{ color: "var(--text-sub)", fontSize: 10 }}>
+              <div style={{ color: "var(--text-sub)", fontSize: 10, padding: 10 }}>
                 读取中…
               </div>
             ) : docsError ? (
-              <div style={{ color: "#ef4444", fontSize: 10 }}>{docsError}</div>
+              <div style={{ color: "#ef4444", fontSize: 10, padding: 10 }}>{docsError}</div>
             ) : (
               <>
+                {/* 大纲区：独立滚动；高度由下方分隔条上下拖动调整 */}
                 <div
+                  ref={outlineSectionRef}
                   style={{
                     display: "flex",
                     flexDirection: "column",
-                    gap: 6,
                     minWidth: 0,
-                    flexShrink: 0,
+                    minHeight: MIN_OUTLINE_SECTION_H,
+                    ...(outlineSectionHeightPx === null
+                      ? { flex: "0 1 auto", maxHeight: "40%" }
+                      : {
+                          flex: "0 1 auto",
+                          height: outlineSectionHeightPx,
+                          maxHeight: MAX_OUTLINE_SECTION_CSS,
+                        }),
                     overflow: "hidden",
                   }}
                 >
@@ -2033,35 +2069,117 @@ export function EditorPage({
                     style={{
                       fontSize: 11,
                       color: "var(--text-sub)",
+                      padding: "10px 10px 6px",
+                      flexShrink: 0,
                     }}
                   >
                     大纲
                   </div>
-                  <OutlineDocList
-                    panelRef={outlineDocListRef}
-                    bookFolderPath={book.folderPath}
-                    outlineDocs={outlineDocs}
-                    layoutVersion={chapterLayoutVersion}
-                    deletingDocPath={deletingDocPath}
-                    confirmingDocPath={confirmingDocPath}
-                    renamingDocPath={renamingDocPath}
-                    renameTitle={renameTitle}
-                    onRenameTitleChange={setRenameTitle}
-                    onOpenDoc={stableOpenDoc}
-                    onDeleteDoc={stableDeleteDoc}
-                    onSubmitRename={stableSubmitRename}
-                    onCancelRename={stableCancelRename}
-                    onConfirmDelete={setConfirmingDocPath}
-                  />
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      overflowX: "hidden",
+                      padding: "0 10px 8px",
+                    }}
+                  >
+                      <OutlineDocList
+                        panelRef={outlineDocListRef}
+                        bookFolderPath={book.folderPath}
+                        outlineDocs={outlineDocs}
+                        layoutVersion={chapterLayoutVersion}
+                        deletingDocPath={deletingDocPath}
+                        confirmingDocPath={confirmingDocPath}
+                        renamingDocPath={renamingDocPath}
+                        renameTitle={renameTitle}
+                        onRenameTitleChange={setRenameTitle}
+                        onOpenDoc={stableOpenDoc}
+                        onDeleteDoc={stableDeleteDoc}
+                        onSubmitRename={stableSubmitRename}
+                        onCancelRename={stableCancelRename}
+                        onConfirmDelete={setConfirmingDocPath}
+                      />
+                  </div>
                 </div>
 
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  title="上下拖动调整大纲与章节区高度（双击恢复自动）"
+                  className="library-section-divider"
+                  onPointerDown={(e) => {
+                    const section = outlineSectionRef.current;
+                    const container = section?.parentElement;
+                    if (!section || !container) return;
+                    e.preventDefault();
+                    outlineDragRef.current = {
+                      startY: e.clientY,
+                      startH: section.getBoundingClientRect().height,
+                      maxH: Math.max(
+                        MIN_OUTLINE_SECTION_H,
+                        container.getBoundingClientRect().height -
+                          MIN_CHAPTER_SECTION_H -
+                          LIBRARY_SECTION_DIVIDER_H,
+                      ),
+                    };
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    document.body.style.cursor = "row-resize";
+                    document.body.style.userSelect = "none";
+                  }}
+                  onPointerMove={(e) => {
+                    const drag = outlineDragRef.current;
+                    const section = outlineSectionRef.current;
+                    if (!drag || !section) return;
+                    const h = Math.min(
+                      drag.maxH,
+                      Math.max(
+                        MIN_OUTLINE_SECTION_H,
+                        drag.startH + e.clientY - drag.startY,
+                      ),
+                    );
+                    // 拖动中直接改 DOM，避免每帧重渲染整页（章节上千时会卡）
+                    section.style.height = `${h}px`;
+                    section.style.maxHeight = MAX_OUTLINE_SECTION_CSS;
+                  }}
+                  onPointerUp={(e) => {
+                    const drag = outlineDragRef.current;
+                    const section = outlineSectionRef.current;
+                    outlineDragRef.current = null;
+                    document.body.style.cursor = "";
+                    document.body.style.userSelect = "";
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    if (drag && section) {
+                      setOutlineSectionHeightPx(
+                        Math.round(section.getBoundingClientRect().height),
+                      );
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    outlineDragRef.current = null;
+                    document.body.style.cursor = "";
+                    document.body.style.userSelect = "";
+                  }}
+                  onDoubleClick={() => {
+                    const section = outlineSectionRef.current;
+                    if (section) {
+                      section.style.height = "";
+                      section.style.maxHeight = "40%";
+                    }
+                    setOutlineSectionHeightPx(null);
+                  }}
+                />
+
+                {/* 章节区：占满剩余高度，独立滚动 */}
                 <div
                   style={{
                     display: "flex",
                     flexDirection: "column",
-                    gap: 6,
+                    flex: 1,
+                    minHeight: 0,
                     minWidth: 0,
-                    flexShrink: 0,
                     overflow: "hidden",
                   }}
                 >
@@ -2069,27 +2187,39 @@ export function EditorPage({
                     style={{
                       fontSize: 11,
                       color: "var(--text-sub)",
+                      padding: "6px 10px 6px",
+                      flexShrink: 0,
                     }}
                   >
                     章节
                   </div>
-                  <ChapterLibraryPanel
-                    panelRef={chapterLibraryRef}
-                    bookFolderPath={book.folderPath}
-                    chapterDocs={chapterDocs}
-                    layoutVersion={chapterLayoutVersion}
-                    deletingDocPath={deletingDocPath}
-                    confirmingDocPath={confirmingDocPath}
-                    renamingDocPath={renamingDocPath}
-                    renameTitle={renameTitle}
-                    onRenameTitleChange={setRenameTitle}
-                    onOpenDoc={stableOpenDoc}
-                    onDeleteDoc={stableDeleteDoc}
-                    onSubmitRename={stableSubmitRename}
-                    onCancelRename={stableCancelRename}
-                    onConfirmDelete={setConfirmingDocPath}
-                    onStartRenameChapter={stableStartRenameChapter}
-                  />
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      overflowX: "hidden",
+                      padding: "0 10px 10px",
+                    }}
+                  >
+                      <ChapterLibraryPanel
+                        panelRef={chapterLibraryRef}
+                        bookFolderPath={book.folderPath}
+                        chapterDocs={chapterDocs}
+                        layoutVersion={chapterLayoutVersion}
+                        deletingDocPath={deletingDocPath}
+                        confirmingDocPath={confirmingDocPath}
+                        renamingDocPath={renamingDocPath}
+                        renameTitle={renameTitle}
+                        onRenameTitleChange={setRenameTitle}
+                        onOpenDoc={stableOpenDoc}
+                        onDeleteDoc={stableDeleteDoc}
+                        onSubmitRename={stableSubmitRename}
+                        onCancelRename={stableCancelRename}
+                        onConfirmDelete={setConfirmingDocPath}
+                        onStartRenameChapter={stableStartRenameChapter}
+                      />
+                  </div>
                 </div>
               </>
             )}
