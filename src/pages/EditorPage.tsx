@@ -57,6 +57,7 @@ import {
 } from "../shared/lib/chapterLayout";
 import { ChapterLibraryPanel } from "../features/library/components/ChapterLibraryPanel";
 import type { ChapterLibraryPanelHandle } from "../features/library/components/ChapterLibraryPanel";
+import { useDragToScroll } from "../features/library/components/useDragToScroll";
 import { OutlineDocList } from "../features/library/components/OutlineDocList";
 import { useSidebarRowStore } from "../features/library/sidebarRowStore";
 import type { OutlineDocListHandle } from "../features/library/components/OutlineDocList";
@@ -322,6 +323,8 @@ export function EditorPage({
 
   const syncingFromTabRef = useRef(false);
   const chapterLibraryRef = useRef<ChapterLibraryPanelHandle | null>(null);
+  const chapterScrollRef = useRef<HTMLDivElement | null>(null);
+  const chapterDragScroll = useDragToScroll(chapterScrollRef);
   const outlineDocListRef = useRef<OutlineDocListHandle | null>(null);
   const [chapterLayoutVersion, setChapterLayoutVersion] = useState(0);
 
@@ -2194,6 +2197,9 @@ export function EditorPage({
                     章节
                   </div>
                   <div
+                    ref={chapterScrollRef}
+                    data-chapter-scroll
+                    onPointerDown={chapterDragScroll.onPointerDown}
                     style={{
                       flex: 1,
                       minHeight: 0,

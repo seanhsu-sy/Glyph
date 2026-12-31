@@ -405,6 +405,41 @@ async function run() {
     return { before: before.outlineH, down: down.outlineH, maxChapter: max.chapterH, up: up.outlineH };
   });
 
+  await step("章节列表按住拖动可滚动，且不会误开章节", async () => {
+    const info = await js(`
+      const sc = document.querySelector("[data-chapter-scroll]");
+      if (!sc) return null;
+      sc.scrollTop = 0;
+      const c = sc.getBoundingClientRect();
+      const rows = [...sc.querySelectorAll("button[title]")].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.top >= c.top && r.bottom <= c.bottom && (b.title || "").startsWith("第");
+      });
+      const b = rows[rows.length - 1];
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), title: b.title, clientH: Math.round(c.height) };`);
+    expect(info, "找不到章节滚动区或可见章节");
+    const dy = Math.min(200, info.clientH - 40);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: info.x, y: info.y });
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: info.x, y: info.y, button: "left", buttons: 1, clickCount: 1 });
+    for (let k = 1; k <= 20; k++) {
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: info.x, y: Math.round(info.y - (dy * k) / 20), button: "left", buttons: 1 });
+      await sleep(20);
+    }
+    await sleep(200); // 停住再松手，不触发惯性，便于核对距离
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: info.x, y: info.y - dy, button: "left", buttons: 0, clickCount: 1 });
+    await sleep(800);
+    const after = await js(`return { top: document.querySelector("[data-chapter-scroll]").scrollTop, cursor: document.body.style.cursor };`);
+    const text = await editorText();
+    await screenshot("02c_拖动滚动章节列表");
+    expect(Math.abs(after.top - dy) <= 8, `按住向上拖 ${dy}px 后列表没有相应滚动：${JSON.stringify(after)}`);
+    expect(after.cursor === "", "拖动结束后鼠标样式没有恢复");
+    expect(!text || !text.includes("填充正文"), `拖动滚动后误打开了章节：${info.title}`);
+    await js(`document.querySelector("[data-chapter-scroll]").scrollTop = 0;`);
+    return { dy, scrollTop: after.top, row: info.title };
+  });
+
   await step("打开第0001章", async () => {
     await click(rowButton("第0001章 开端"));
     await waitFor("编辑器显示第一章内容", async () => (await editorText())?.includes("原有正文"));
