@@ -1,9 +1,8 @@
-import { EditorSelection, type EditorState } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import type { EditorState } from "@codemirror/state";
 
 /**
- * 轻量表格：正文中的表格仍是 Markdown 文本（| a | b |），
- * 这里负责插入、按中文宽度对齐、增删行列与 Tab 在格子间移动。
+ * Markdown 表格（| a | b |）的解析与生成。
+ * 正文里表格始终是 Markdown 文本；编辑器里由 tableWidget 渲染成可直接编辑的表格。
  */
 
 export type TableCommand =
@@ -14,26 +13,25 @@ export type TableCommand =
   | "deleteColumn"
   | "format";
 
-type Align = "left" | "center" | "right" | "none";
+export type Align = "left" | "center" | "right" | "none";
 
-type ParsedTable = {
-  fromLine: number; // 1-based
+export type TableBlock = {
+  fromLine: number; // 1-based，表头所在行
   toLine: number;
-  rows: string[][]; // 不含分隔行
+  from: number; // 表头行起点
+  to: number; // 最后一行终点
+  rows: string[][]; // 不含分隔行；每个格子是 Markdown 原文（已去掉两侧空格）
   aligns: Align[];
-  /** 光标所在行在 rows 中的下标；在分隔行上时为 0（表头） */
-  cursorRow: number;
-  cursorCol: number;
 };
 
 const SEP_CELL = /^\s*:?-+:?\s*$/;
 
-function isTableLine(text: string): boolean {
+export function isTableLine(text: string): boolean {
   return text.trimStart().startsWith("|");
 }
 
 /** 按未转义的 | 拆分单元格 */
-function splitRow(line: string): string[] {
+export function splitRow(line: string): string[] {
   let t = line.trim();
   if (t.startsWith("|")) t = t.slice(1);
   if (t.endsWith("|") && !t.endsWith("\\|")) t = t.slice(0, -1);
@@ -55,6 +53,34 @@ function splitRow(line: string): string[] {
   return cells;
 }
 
+export function isSeparatorLine(text: string): boolean {
+  if (!isTableLine(text)) return false;
+  return splitRow(text).every((c) => SEP_CELL.test(c));
+}
+
+/**
+ * 一行里每个格子「两根竖线之间」的范围（相对行首的偏移，含两侧空格）。
+ * 没有结尾竖线时最后一格延伸到行尾。
+ */
+export function cellSpans(line: string): Array<[number, number]> {
+  const pipes: number[] = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === "\\" && line[i + 1] === "|") {
+      i += 1;
+    } else if (line[i] === "|") {
+      pipes.push(i);
+    }
+  }
+  const spans: Array<[number, number]> = [];
+  for (let k = 0; k < pipes.length; k += 1) {
+    const start = pipes[k] + 1;
+    const end = k + 1 < pipes.length ? pipes[k + 1] : line.length;
+    if (k + 1 === pipes.length && line.slice(start).trim() === "") break;
+    spans.push([start, end]);
+  }
+  return spans;
+}
+
 function parseAlign(cell: string): Align {
   const c = cell.trim();
   const left = c.startsWith(":");
@@ -63,6 +89,42 @@ function parseAlign(cell: string): Align {
   if (right) return "right";
   if (left) return "left";
   return "none";
+}
+
+/** 解析一段表格文本行（第一行表头、第二行分隔行）；不是表格时返回 null */
+export function parseTableLines(
+  lines: string[],
+): { rows: string[][]; aligns: Align[] } | null {
+  if (lines.length < 2 || !isTableLine(lines[0]) || !isSeparatorLine(lines[1])) {
+    return null;
+  }
+  const sepCells = splitRow(lines[1]);
+  const rows = [lines[0], ...lines.slice(2)].map(splitRow);
+  const colCount = Math.max(sepCells.length, ...rows.map((r) => r.length));
+  const aligns: Align[] = Array.from({ length: colCount }, (_, i) =>
+    sepCells[i] ? parseAlign(sepCells[i]) : "none",
+  );
+  for (const r of rows) while (r.length < colCount) r.push("");
+  return { rows, aligns };
+}
+
+/** 读取以 headerLine 为表头的表格（连续的 | 开头的行） */
+export function readTableAt(state: EditorState, headerLine: number): TableBlock | null {
+  const doc = state.doc;
+  if (headerLine < 1 || headerLine >= doc.lines) return null;
+  let to = headerLine;
+  while (to < doc.lines && isTableLine(doc.line(to + 1).text)) to += 1;
+  const lines: string[] = [];
+  for (let n = headerLine; n <= to; n += 1) lines.push(doc.line(n).text);
+  const parsed = parseTableLines(lines);
+  if (!parsed) return null;
+  return {
+    fromLine: headerLine,
+    toLine: to,
+    from: doc.line(headerLine).from,
+    to: doc.line(to).to,
+    ...parsed,
+  };
 }
 
 /** 中文等宽字符按 2 计宽，用于对齐 */
@@ -84,50 +146,6 @@ function displayWidth(text: string): number {
   return w;
 }
 
-function columnAt(lineText: string, offsetInLine: number): number {
-  const before = lineText.slice(0, offsetInLine);
-  let pipes = 0;
-  for (let i = 0; i < before.length; i += 1) {
-    if (before[i] === "\\" && before[i + 1] === "|") {
-      i += 1;
-    } else if (before[i] === "|") {
-      pipes += 1;
-    }
-  }
-  return Math.max(0, pipes - 1);
-}
-
-function findTable(state: EditorState, pos: number): ParsedTable | null {
-  const doc = state.doc;
-  const line = doc.lineAt(pos);
-  if (!isTableLine(line.text)) return null;
-
-  let from = line.number;
-  while (from > 1 && isTableLine(doc.line(from - 1).text)) from -= 1;
-  let to = line.number;
-  while (to < doc.lines && isTableLine(doc.line(to + 1).text)) to += 1;
-  if (to - from < 1) return null;
-
-  const lines: string[] = [];
-  for (let n = from; n <= to; n += 1) lines.push(doc.line(n).text);
-
-  const sepCells = splitRow(lines[1]);
-  if (!sepCells.every((c) => SEP_CELL.test(c))) return null;
-
-  const rows = [lines[0], ...lines.slice(2)].map(splitRow);
-  const colCount = Math.max(sepCells.length, ...rows.map((r) => r.length));
-  const aligns: Align[] = Array.from({ length: colCount }, (_, i) =>
-    sepCells[i] ? parseAlign(sepCells[i]) : "none",
-  );
-  for (const r of rows) while (r.length < colCount) r.push("");
-
-  const lineIdx = line.number - from;
-  const cursorRow = lineIdx <= 1 ? 0 : lineIdx - 1;
-  const cursorCol = Math.min(colCount - 1, columnAt(line.text, pos - line.from));
-
-  return { fromLine: from, toLine: to, rows, aligns, cursorRow, cursorCol };
-}
-
 function padCell(text: string, width: number, align: Align): string {
   const gap = Math.max(0, width - displayWidth(text));
   if (align === "right") return " ".repeat(gap) + text;
@@ -146,171 +164,125 @@ function sepCell(width: number, align: Align): string {
   return "-".repeat(w);
 }
 
-/** 生成对齐后的表格文本，并返回每个格子内容起点（相对表格开头的偏移） */
-function renderTable(rows: string[][], aligns: Align[]) {
+/** 生成按中文宽度对齐的表格文本（源码在别的编辑器里打开也整齐） */
+export function renderTable(rows: string[][], aligns: Align[]): string {
   const colCount = aligns.length;
   const widths = Array.from({ length: colCount }, (_, c) =>
     Math.max(3, ...rows.map((r) => displayWidth(r[c] ?? ""))),
   );
-
   const lines: string[] = [];
-  const cellStarts: number[][] = [];
-  let offset = 0;
-
   const pushRow = (cells: string[], isSep: boolean) => {
     let text = "|";
-    const starts: number[] = [];
     for (let c = 0; c < colCount; c += 1) {
       text += " ";
-      starts.push(offset + text.length);
       text += isSep
         ? sepCell(widths[c], aligns[c])
         : padCell(cells[c] ?? "", widths[c], aligns[c]);
       text += " |";
     }
     lines.push(text);
-    if (!isSep) cellStarts.push(starts);
-    offset += text.length + 1;
   };
-
   rows.forEach((r, i) => {
     pushRow(r, false);
     if (i === 0) pushRow([], true);
   });
-
-  return { text: lines.join("\n"), cellStarts };
+  return lines.join("\n");
 }
 
-function replaceTable(
-  view: EditorView,
-  table: ParsedTable,
-  rows: string[][],
-  aligns: Align[],
-  target: { row: number; col: number; selectCell?: boolean },
-) {
-  const doc = view.state.doc;
-  const from = doc.line(table.fromLine).from;
-  const to = doc.line(table.toLine).to;
-  const { text, cellStarts } = renderTable(rows, aligns);
-  const row = Math.max(0, Math.min(target.row, rows.length - 1));
-  const col = Math.max(0, Math.min(target.col, aligns.length - 1));
-  const anchor = from + cellStarts[row][col];
-  const cellText = rows[row][col] ?? "";
-  view.dispatch({
-    changes: { from, to, insert: text },
-    selection:
-      target.selectCell && cellText
-        ? EditorSelection.range(anchor, anchor + cellText.length)
-        : EditorSelection.cursor(anchor + cellText.length),
-    scrollIntoView: true,
-    userEvent: "input",
-  });
-}
-
-function insertTable(view: EditorView) {
-  const { state } = view;
+/** 在光标处插入一个 3×3 表格的改动；返回改动与表格起点 */
+export function insertTableChange(state: EditorState) {
   const sel = state.selection.main;
   const line = state.doc.lineAt(sel.head);
-  const rows = [
-    ["列1", "列2", "列3"],
-    ["", "", ""],
-    ["", "", ""],
-  ];
-  const aligns: Align[] = ["none", "none", "none"];
-  const { text, cellStarts } = renderTable(rows, aligns);
+  const text = renderTable(
+    [
+      ["列1", "列2", "列3"],
+      ["", "", ""],
+      ["", "", ""],
+    ],
+    ["none", "none", "none"],
+  );
 
   // 表格前后需要空行才能被识别为表格
   const atEmptyLine = line.text.trim() === "";
   const insertAt = atEmptyLine ? line.from : line.to;
-  const prevBlank =
-    atEmptyLine
-      ? line.number === 1 || state.doc.line(line.number - 1).text.trim() === ""
-      : false;
+  const prevBlank = atEmptyLine
+    ? line.number === 1 || state.doc.line(line.number - 1).text.trim() === ""
+    : false;
   const prefix = atEmptyLine ? (prevBlank ? "" : "\n") : "\n\n";
   const nextLineBlank =
-    line.number >= state.doc.lines ||
-    state.doc.line(line.number + 1).text.trim() === "";
+    line.number >= state.doc.lines || state.doc.line(line.number + 1).text.trim() === "";
   const suffix = nextLineBlank ? "" : "\n";
-  const insert = prefix + text + suffix;
-  const anchor = insertAt + prefix.length + cellStarts[0][0];
-
-  view.dispatch({
-    changes: { from: insertAt, to: atEmptyLine ? line.to : insertAt, insert },
-    selection: EditorSelection.range(anchor, anchor + rows[0][0].length),
-    scrollIntoView: true,
-    userEvent: "input",
-  });
+  return {
+    changes: { from: insertAt, to: atEmptyLine ? line.to : insertAt, insert: prefix + text + suffix },
+    tableFrom: insertAt + prefix.length,
+    tableTo: insertAt + prefix.length + text.length,
+  };
 }
 
-/** 执行表格命令；不在表格中时（插入除外）返回 false */
-export function runTableCommand(view: EditorView, cmd: TableCommand): boolean {
-  if (cmd === "insert") {
-    if (findTable(view.state, view.state.selection.main.head)) return false;
-    insertTable(view);
-    return true;
-  }
+export type TableOp =
+  | { type: "insertRow"; at: number } // 新行出现在 rows[at]（at ≥ 1）
+  | { type: "insertCol"; at: number }
+  | { type: "deleteRow"; row: number }
+  | { type: "deleteCol"; col: number }
+  | { type: "align"; col: number; align: Align }
+  | { type: "sort"; col: number; dir: 1 | -1 }
+  | { type: "format" };
 
-  const table = findTable(view.state, view.state.selection.main.head);
-  if (!table) return false;
-  const rows = table.rows.map((r) => [...r]);
-  const aligns = [...table.aligns];
-  const { cursorRow: r, cursorCol: c } = table;
+function sortKey(a: string, b: string): number {
+  if (a === "" || b === "") return a === b ? 0 : a === "" ? 1 : -1;
+  const na = Number(a.replace(/,/g, ""));
+  const nb = Number(b.replace(/,/g, ""));
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return a.localeCompare(b, "zh-Hans-CN", { numeric: true });
+}
 
-  switch (cmd) {
-    case "addRow": {
-      rows.splice(r + 1, 0, aligns.map(() => ""));
-      replaceTable(view, table, rows, aligns, { row: r + 1, col: c });
-      return true;
+/** 对表格做行列操作，返回新的行与对齐；不可执行时返回 null */
+export function applyTableOp(
+  rows: string[][],
+  aligns: Align[],
+  op: TableOp,
+): { rows: string[][]; aligns: Align[] } | null {
+  const r = rows.map((x) => [...x]);
+  const a = [...aligns];
+  switch (op.type) {
+    case "insertRow": {
+      const at = Math.max(1, Math.min(op.at, r.length));
+      r.splice(at, 0, a.map(() => ""));
+      return { rows: r, aligns: a };
     }
-    case "addColumn": {
-      for (const row of rows) row.splice(c + 1, 0, "");
-      aligns.splice(c + 1, 0, "none");
-      replaceTable(view, table, rows, aligns, { row: r, col: c + 1 });
-      return true;
+    case "insertCol": {
+      const at = Math.max(0, Math.min(op.at, a.length));
+      for (const row of r) row.splice(at, 0, "");
+      a.splice(at, 0, "none");
+      return { rows: r, aligns: a };
     }
     case "deleteRow": {
-      if (r === 0 || rows.length <= 2) return true; // 表头与最后一行内容保留
-      rows.splice(r, 1);
-      replaceTable(view, table, rows, aligns, { row: r - 1, col: c });
-      return true;
+      if (op.row < 1 || op.row >= r.length) return null; // 表头不能删
+      r.splice(op.row, 1);
+      return { rows: r, aligns: a };
     }
-    case "deleteColumn": {
-      if (aligns.length <= 1) return true;
-      for (const row of rows) row.splice(c, 1);
-      aligns.splice(c, 1);
-      replaceTable(view, table, rows, aligns, { row: r, col: Math.max(0, c - 1) });
-      return true;
+    case "deleteCol": {
+      if (a.length <= 1 || op.col < 0 || op.col >= a.length) return null;
+      for (const row of r) row.splice(op.col, 1);
+      a.splice(op.col, 1);
+      return { rows: r, aligns: a };
     }
-    case "format": {
-      replaceTable(view, table, rows, aligns, { row: r, col: c });
-      return true;
+    case "align": {
+      if (op.col < 0 || op.col >= a.length) return null;
+      a[op.col] = op.align;
+      return { rows: r, aligns: a };
     }
+    case "sort": {
+      const [head, ...body] = r;
+      body.sort((x, y) => {
+        const k = sortKey(x[op.col] ?? "", y[op.col] ?? "");
+        // 空格子总是排在最后，不随升降序翻转
+        if ((x[op.col] ?? "") === "" || (y[op.col] ?? "") === "") return k;
+        return k * op.dir;
+      });
+      return { rows: [head, ...body], aligns: a };
+    }
+    case "format":
+      return { rows: r, aligns: a };
   }
-  return false;
-}
-
-/** Tab / Shift-Tab：在格子间移动（顺便对齐）；最后一格按 Tab 自动加一行 */
-export function moveTableCell(view: EditorView, dir: 1 | -1): boolean {
-  const table = findTable(view.state, view.state.selection.main.head);
-  if (!table) return false;
-  const rows = table.rows.map((r) => [...r]);
-  const cols = table.aligns.length;
-  let row = table.cursorRow;
-  let col = table.cursorCol + dir;
-
-  if (col >= cols) {
-    col = 0;
-    row += 1;
-    if (row >= rows.length) rows.push(table.aligns.map(() => ""));
-  } else if (col < 0) {
-    if (row === 0) {
-      col = 0;
-    } else {
-      row -= 1;
-      col = cols - 1;
-    }
-  }
-
-  replaceTable(view, table, rows, table.aligns, { row, col, selectCell: true });
-  return true;
 }

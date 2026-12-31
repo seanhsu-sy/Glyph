@@ -147,18 +147,14 @@ export function Toolbar({
 
         <select
           value=""
-          title="表格：插入表格，或把光标放在表格里进行行列操作（Tab 在格子间跳转）"
+          title="表格：插入表格；点选表格中的格子后可增删行列（右键格子有更多操作）"
           onChange={(e) => {
             const cmd = e.currentTarget.value as TableCommand | "";
             e.currentTarget.value = "";
             if (!cmd) return;
             const ok = getMarkdownEditorHandle()?.applyTableCommand(cmd);
             if (ok === false) {
-              window.alert(
-                cmd === "insert"
-                  ? "光标已在表格里，请移到表格外再插入新表格。"
-                  : "请先把光标放在表格里。",
-              );
+              window.alert("请先点击表格中的一个格子。");
             }
           }}
           style={{

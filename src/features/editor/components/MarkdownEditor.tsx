@@ -40,7 +40,7 @@ import {
 import { countWords } from "../../../shared/lib/wordCount";
 import { useEditorActions } from "../hooks/useEditorActions";
 import type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
-import { moveTableCell, runTableCommand } from "../markdownTable";
+import { runTableToolbarCommand, tableEditing } from "../tableWidget";
 
 export type { MarkdownEditorHandle } from "../markdownEditorHandleTypes";
 export { getMarkdownEditorHandle } from "../editorPaneRegistry";
@@ -775,9 +775,7 @@ export function MarkdownEditor({
       applyTableCommand: (cmd) => {
         const view = viewRef.current;
         if (!view) return false;
-        const ok = runTableCommand(view, cmd);
-        view.focus();
-        return ok;
+        return runTableToolbarCommand(view, cmd);
       },
 
       undo: () => {
@@ -812,15 +810,11 @@ export function MarkdownEditor({
       foreshadowCompartmentRef.current.of(foreshadowFacet.of([])),
       foreshadowField,
       wordCountField,
+      tableEditing(),
       keymap.of([
         {
           key: "Enter",
           run: handleSmartEnter,
-        },
-        {
-          key: "Tab",
-          run: (view) => moveTableCell(view, 1),
-          shift: (view) => moveTableCell(view, -1),
         },
         {
           key: "Mod-y",

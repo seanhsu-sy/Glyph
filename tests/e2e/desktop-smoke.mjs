@@ -37,6 +37,7 @@ const FILLER = 3000; // 大量章节：检查侧栏能否滚到底、Windows 上
 const ORIGINAL_1 = "# 第一章 开端\n\n原有正文。\n";
 const LONG_CHARS = 1_000_000;
 const pad = (n) => String(n).padStart(4, "0");
+const OUTLINE_TEXT = "# 人物设定\n\n主角：林夏。\n\n| 人物 | 年龄 |\n| --- | --- |\n| 林夏 | 18 |\n\n结尾。\n";
 
 function seed() {
   fs.rmSync(BOOK_DIR, { recursive: true, force: true });
@@ -48,7 +49,7 @@ function seed() {
   const para = "夜色像一层薄薄的墨，慢慢晕开在城市的边缘，她在窗前站了很久。\n\n";
   w("第0000章 超长单章.md", "# 超长单章\n\n" + para.repeat(Math.ceil(LONG_CHARS / para.length)));
   for (let i = 4; i <= FILLER; i++) w(`第${pad(i)}章 填充.md`, `# 第${i}章\n\n填充正文${i}。\n`);
-  w("_outline_人物设定.md", "# 人物设定\n\n主角：林夏。\n");
+  w("_outline_人物设定.md", OUTLINE_TEXT);
 }
 
 // ---------- 与 src/shared/lib/wordCount.ts 相同的字数规则 ----------
@@ -546,6 +547,43 @@ async function run() {
     await waitFor("侧栏显示大纲", () => hasRow("人物设定"), 20000);
     await click(rowButton("人物设定"));
     await waitFor("编辑器显示大纲", async () => (await editorText())?.includes("主角：林夏"));
+  });
+
+  await step("表格：点击格子输入（含输入法）、Tab、右键插入行、保存", async () => {
+    const cell = (r, c) =>
+      loc(`return document.querySelector('.cm-md-table .cm-md-cell[data-row="' + arguments[0] + '"][data-col="' + arguments[1] + '"]');`, r, c);
+    const active = () =>
+      js(`const a = document.activeElement; return a && a.classList.contains("cm-md-cell") ? a.dataset.row + "," + a.dataset.col : null;`);
+    await waitFor("大纲里的表格渲染成表格控件", () => js(`return !!document.querySelector(".cm-md-table");`), 10000);
+    await click(cell(1, 0));
+    await waitFor("点击后聚焦格子", async () => (await active()) === "1,0", 3000);
+    await press("End");
+    await typeText("啊");
+    await cdp("Input.imeSetComposition", { text: "xia", selectionStart: 3, selectionEnd: 3 });
+    await cdp("Input.imeSetComposition", { text: "夏", selectionStart: 1, selectionEnd: 1 });
+    await cdp("Input.insertText", { text: "夏" });
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await waitFor("Tab 到右侧格子", async () => (await active()) === "1,1", 3000);
+    await typeText("19");
+    const want = "| 林夏啊夏 | 19 |";
+    await waitFor("格子输入写回 Markdown", async () => (await editorDoc())?.includes(want), 3000).catch(() => {});
+    const doc = await editorDoc();
+    expect(doc?.includes(want), `格子输入后正文不对：${JSON.stringify(doc?.split("\n").filter((l) => l.startsWith("|")))}`);
+    await click(cell(1, 0), "right");
+    await waitFor("右键菜单出现", () => js(`return !!document.querySelector(".glyph-table-menu");`), 3000);
+    await screenshot("05_表格右键菜单");
+    await click(loc(`return [...document.querySelectorAll(".glyph-table-menu button")].find((b) => b.textContent === "在下方插入行") || null;`));
+    await waitFor("插入一行", () => js(`return document.querySelector(".cm-md-table table").rows.length === 3;`), 3000);
+    await ctrl("s");
+    const outline = fs.readdirSync(BOOK_DIR).find((f) => f.includes("人物设定"));
+    await waitFor("保存到磁盘", async () => readDisk(outline).includes("林夏啊夏"), 10000);
+    const lines = readDisk(outline).split("\n").filter((l) => l.startsWith("|"));
+    expect(lines.length === 4, `磁盘上的表格行数不对：${JSON.stringify(lines)}`);
+    expect(/^\| 林夏啊夏 +\| 19 +\|$/.test(lines[2]), `磁盘上的表格内容不对：${JSON.stringify(lines)}`);
+    expect(readDisk(outline).includes("\n结尾。\n"), "表格后面的正文被改动了");
+    await screenshot("05b_表格编辑后");
+    return { lines };
   });
 
   await step("全书搜索（中文关键词）", async () => {
